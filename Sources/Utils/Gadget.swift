@@ -312,6 +312,18 @@ final class Gadget: Sendable {
 // MARK: - Error Message Helper
 /// Converts technical error messages into user-friendly messages
 struct ErrorMessageHelper {
+
+    /// A failed request as the user should read it: network trouble keeps its own
+    /// localized message; anything else, a server refusal included, reads as
+    /// `actionMessage`. A server refusal carries the server's own text, which is
+    /// not localized, so it belongs in the log rather than in front of the user.
+    static func failureMessage(_ actionMessage: String, for error: Error) -> String {
+        let nsError = error as NSError
+        if error is URLError || nsError.domain == NSURLErrorDomain || nsError.domain == NSPOSIXErrorDomain {
+            return userFriendlyMessage(from: error)
+        }
+        return actionMessage
+    }
     
     /// Convert a technical error to a user-friendly message
     static func userFriendlyMessage(from error: Error) -> String {

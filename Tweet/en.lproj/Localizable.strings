@@ -862,3 +862,6 @@
 /* Chat history from the server */
 "Load Chat History" = "Load Chat History";
 "Loaded %d chats from the server" = "Loaded %d chats from the server";
+"Couldn't load chat history. Please try again." = "Couldn't load chat history. Please try again.";
+"Couldn't delete the chat. Please try again." = "Couldn't delete the chat. Please try again.";
+"Couldn't load older messages. Pull down to try again." = "Couldn't load older messages. Pull down to try again.";

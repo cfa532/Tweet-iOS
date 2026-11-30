@@ -961,7 +961,9 @@ struct ChatScreen: View {
             } catch {
                 serverHistory = .failed
                 print("[ChatScreen] Error loading older messages from the server: \(error)")
-                showToastMessage(ErrorMessageHelper.userFriendlyMessage(from: error), type: .error)
+                showToastMessage(ErrorMessageHelper.failureMessage(
+                    NSLocalizedString("Couldn't load older messages. Pull down to try again.", comment: "Older chat messages failed"),
+                    for: error), type: .error)
             }
         } else {
             return

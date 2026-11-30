@@ -58,6 +58,9 @@ struct ChatListScreen: View {
                         }
                         .onDelete(perform: deleteChatSession)
                     }
+                    // Edge to edge: the default inset style draws rows as cards
+                    // with side margins.
+                    .listStyle(.plain)
                 }
             }
             .navigationTitle(LocalizedStringKey("Chats"))
@@ -221,7 +224,10 @@ struct ChatListScreen: View {
             do {
                 try await chatSessionManager.removeChatSession(receiptId: session.receiptId)
             } catch {
-                onShowToast?(ErrorMessageHelper.userFriendlyMessage(from: error), true)
+                print("[ChatListScreen] Error deleting chat: \(error)")
+                onShowToast?(ErrorMessageHelper.failureMessage(
+                    NSLocalizedString("Couldn't delete the chat. Please try again.", comment: "Chat delete failed"),
+                    for: error), true)
             }
         }
     }
@@ -235,7 +241,10 @@ struct ChatListScreen: View {
             let count = try await chatSessionManager.loadChatHistoryFromServer()
             onShowToast?(String(format: NSLocalizedString("Loaded %d chats from the server", comment: "Chat history restored"), count), false)
         } catch {
-            onShowToast?(ErrorMessageHelper.userFriendlyMessage(from: error), true)
+            print("[ChatListScreen] Error loading chat history: \(error)")
+            onShowToast?(ErrorMessageHelper.failureMessage(
+                NSLocalizedString("Couldn't load chat history. Please try again.", comment: "Chat history restore failed"),
+                for: error), true)
         }
     }
     
@@ -333,6 +342,7 @@ struct FollowingsListForChat: View {
                 List(followingUsers) { user in
                     FollowingRowForChat(user: user, onSelectUser: onSelectUser)
                 }
+                .listStyle(.plain)
             }
         }
     }

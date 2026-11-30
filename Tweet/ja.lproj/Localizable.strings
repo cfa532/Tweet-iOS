@@ -860,3 +860,6 @@
 /* Chat history from the server */
 "Load Chat History" = "チャット履歴を読み込む";
 "Loaded %d chats from the server" = "サーバーから %d 件のチャットを読み込みました";
+"Couldn't load chat history. Please try again." = "チャット履歴を読み込めませんでした。もう一度お試しください。";
+"Couldn't delete the chat. Please try again." = "チャットを削除できませんでした。もう一度お試しください。";
+"Couldn't load older messages. Pull down to try again." = "以前のメッセージを読み込めませんでした。下に引いて再試行してください。";
