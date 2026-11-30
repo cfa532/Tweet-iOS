@@ -11,6 +11,7 @@ import QuickLook
 import Combine
 import ImageIO
 import UniformTypeIdentifiers
+import Photos
 
 private enum ChatAttachmentLayout {
     @MainActor static var width: CGFloat { UIScreen.main.bounds.width * 0.6 }
@@ -74,6 +75,8 @@ struct ChatMessageView: View {
     let chatUser: User?
     let senderBaseUrl: URL?
     let onResendMessage: ((ChatMessage) -> Void)?
+    /// Reports the outcome of the attachment long-press "Save" action.
+    var onShowToast: ((String, ToastView.ToastType) -> Void)? = nil
 
     // Computed properties based on stable data
     private var isFromCurrentUser: Bool {
@@ -209,6 +212,12 @@ struct ChatMessageView: View {
                         .frame(width: ChatAttachmentLayout.width)
                         .clipped()
                         .contentShape(Rectangle())
+                        .contextMenu {
+                            // The multi-attachment summary row names no single file.
+                            if attachments.count == 1, let attachment = attachments.first {
+                                attachmentMenu(for: attachment)
+                            }
+                        }
 
                         // Show failure icon for sent messages with attachments that failed
                         if isFromCurrentUser && message.success == false {
@@ -244,6 +253,162 @@ struct ChatMessageView: View {
                 receiptUser = try? await HproseInstance.shared.fetchUser(message.authorId, baseUrl: "")
             }
         }
+    }
+}
+
+// MARK: - Attachment long-press menu
+
+extension ChatMessageView {
+    @ViewBuilder
+    fileprivate func attachmentMenu(for attachment: MimeiFileType) -> some View {
+        // An HLS video is a playlist package, not a single file Photos can import.
+        if attachment.type != .hls_video {
+            Button {
+                Task {
+                    await ChatAttachmentActions.save(
+                        attachment,
+                        baseUrl: messageSenderBaseUrl ?? HproseInstance.baseUrl,
+                        onShowToast: onShowToast
+                    )
+                }
+            } label: {
+                Label(NSLocalizedString("Save", comment: "Save a chat attachment"), systemImage: "square.and.arrow.down")
+            }
+        }
+        Button {
+            ChatAttachmentActions.shareLink(for: attachment)
+        } label: {
+            Label(NSLocalizedString("Share", comment: "Share a chat attachment link"), systemImage: "square.and.arrow.up")
+        }
+    }
+}
+
+/// Save and share actions for a chat attachment.
+@MainActor
+private enum ChatAttachmentActions {
+    /// Shares the attachment's link on the share domain from Settings (the user's
+    /// override, else the backend's domain), in the same `/ipfs/` or `/mm/` form
+    /// the app itself downloads from.
+    static func shareLink(for attachment: MimeiFileType) {
+        var domain = HproseInstance.shared.domainToShare.trimmingCharacters(in: .whitespacesAndNewlines)
+        if domain.isEmpty {
+            domain = AppConfig.shareDomain
+        }
+        if !domain.hasPrefix("http://") && !domain.hasPrefix("https://") {
+            domain = "http://" + domain
+        }
+        guard let domainURL = URL(string: domain),
+              let link = attachment.getUrl(domainURL) else { return }
+        present(UIActivityViewController(activityItems: [link], applicationActivities: nil))
+    }
+
+    /// Downloads the original file, then saves images and videos to Photos and
+    /// hands any other file to the system "Save to Files" picker.
+    static func save(
+        _ attachment: MimeiFileType,
+        baseUrl: URL,
+        onShowToast: ((String, ToastView.ToastType) -> Void)?
+    ) async {
+        guard let remoteURL = attachment.getUrl(baseUrl) else { return }
+        let isPhoto = attachment.type == .image
+        let isVideo = attachment.type == .video
+        let failureMessage = isVideo
+            ? NSLocalizedString("Failed to save video", comment: "Chat video save error")
+            : NSLocalizedString("Failed to save image", comment: "Image save error")
+
+        if isPhoto || isVideo {
+            let status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+            guard status == .authorized || status == .limited else {
+                onShowToast?(NSLocalizedString("Photo library access denied", comment: "Photo library permission error"), .error)
+                return
+            }
+        }
+
+        onShowToast?(NSLocalizedString("Downloading...", comment: "Chat attachment download in progress"), .info)
+        let fileURL: URL
+        do {
+            fileURL = try await download(remoteURL, as: fileName(for: attachment))
+        } catch {
+            print("ERROR: [ChatAttachmentActions] Download failed for \(attachment.mid): \(error)")
+            onShowToast?(NSLocalizedString("Download failed", comment: "Chat attachment download error"), .error)
+            return
+        }
+
+        guard isPhoto || isVideo else {
+            present(UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true))
+            return
+        }
+
+        do {
+            let changes: @Sendable () -> Void = {
+                PHAssetCreationRequest.forAsset().addResource(
+                    with: isVideo ? .video : .photo,
+                    fileURL: fileURL,
+                    options: nil
+                )
+            }
+            try await PHPhotoLibrary.shared().performChanges(changes)
+            onShowToast?(
+                isVideo
+                    ? NSLocalizedString("Video saved to Photos", comment: "Chat video save success")
+                    : NSLocalizedString("Image saved to Photos", comment: "Image save success"),
+                .success
+            )
+        } catch {
+            print("ERROR: [ChatAttachmentActions] Photos save failed for \(attachment.mid): \(error)")
+            onShowToast?(failureMessage, .error)
+        }
+        try? FileManager.default.removeItem(at: fileURL.deletingLastPathComponent())
+    }
+
+    /// The attachment's own file name, else its id with a type extension, so
+    /// Photos and Files can tell what the file is.
+    private static func fileName(for attachment: MimeiFileType) -> String {
+        if let name = attachment.fileName?.trimmingCharacters(in: .whitespacesAndNewlines),
+           !name.isEmpty {
+            return (name as NSString).lastPathComponent
+        }
+        let ext: String
+        switch attachment.type {
+        case .image: ext = "jpg"
+        case .video: ext = "mp4"
+        case .audio: ext = "m4a"
+        case .pdf: ext = "pdf"
+        case .word: ext = "docx"
+        case .excel: ext = "xlsx"
+        case .ppt: ext = "pptx"
+        case .zip: ext = "zip"
+        case .txt: ext = "txt"
+        case .html: ext = "html"
+        case .hls_video, .unknown: ext = "bin"
+        }
+        return "\(attachment.mid).\(ext)"
+    }
+
+    /// Downloads into a fresh temporary folder so the file keeps its own name.
+    private static func download(_ remoteURL: URL, as name: String) async throws -> URL {
+        let (tempURL, response) = try await URLSession.shared.download(from: remoteURL)
+        if let http = response as? HTTPURLResponse, !(200..<300).contains(http.statusCode) {
+            try? FileManager.default.removeItem(at: tempURL)
+            throw URLError(.badServerResponse)
+        }
+        let folder = FileManager.default.temporaryDirectory
+            .appendingPathComponent("ChatAttachmentSave", isDirectory: true)
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let destination = folder.appendingPathComponent(name)
+        try FileManager.default.moveItem(at: tempURL, to: destination)
+        return destination
+    }
+
+    private static func present(_ controller: UIViewController) {
+        guard let presenter = UIApplication.shared.topMostViewController else { return }
+        if let popover = controller.popoverPresentationController {
+            popover.sourceView = presenter.view
+            popover.sourceRect = CGRect(x: presenter.view.bounds.midX, y: presenter.view.bounds.midY, width: 0, height: 0)
+            popover.permittedArrowDirections = []
+        }
+        presenter.present(controller, animated: true)
     }
 }
 

@@ -870,3 +870,5 @@
 "Couldn't load chat history. Please try again." = "无法加载聊天记录，请重试。";
 "Couldn't delete the chat. Please try again." = "无法删除聊天，请重试。";
 "Couldn't load older messages. Pull down to try again." = "无法加载更早的消息，请下拉重试。";
+"Video saved to Photos" = "视频已保存到相册";
+"Failed to save video" = "视频保存失败";

@@ -144,7 +144,8 @@ private extension UIView {
     }
 }
 
-private extension UIApplication {
+// Internal (not private) so chat attachment actions can present from the top view controller too.
+extension UIApplication {
     var topMostViewController: UIViewController? {
         connectedScenes
             .compactMap { $0 as? UIWindowScene }
@@ -155,7 +156,7 @@ private extension UIApplication {
     }
 }
 
-private extension UIViewController {
+extension UIViewController {
     var topMostPresentedViewController: UIViewController {
         if let presentedViewController {
             return presentedViewController.topMostPresentedViewController

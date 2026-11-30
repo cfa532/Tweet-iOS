@@ -276,6 +276,9 @@ struct ChatScreen: View {
                             senderBaseUrl: receiptBaseUrl,
                             onResendMessage: { failedMessage in
                                 resendMessage(failedMessage)
+                            },
+                            onShowToast: { message, type in
+                                showToastMessage(message, type: type)
                             }
                         )
                         .id(message.id)

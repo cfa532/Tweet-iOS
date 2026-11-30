@@ -863,3 +863,5 @@
 "Couldn't load chat history. Please try again." = "チャット履歴を読み込めませんでした。もう一度お試しください。";
 "Couldn't delete the chat. Please try again." = "チャットを削除できませんでした。もう一度お試しください。";
 "Couldn't load older messages. Pull down to try again." = "以前のメッセージを読み込めませんでした。下に引いて再試行してください。";
+"Video saved to Photos" = "動画がフォトに保存されました";
+"Failed to save video" = "動画の保存に失敗しました";
