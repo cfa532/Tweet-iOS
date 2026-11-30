@@ -186,7 +186,9 @@ struct ChatListScreen: View {
                 }
             } message: {
                 if let session = sessionToDelete {
-                    Text(String(format: NSLocalizedString("Are you sure you want to delete the chat with %@. This will permanently delete all messages in this conversation.", comment: "Delete chat confirmation"), session.receiptId))
+                    let partner = User.getInstance(mid: session.receiptId)
+                    let partnerName = partner.name ?? partner.username.map { "@\($0)" } ?? session.receiptId
+                    Text(String(format: NSLocalizedString("Delete the chat with %@? All its messages will be permanently deleted from this device and from the server. The other person keeps their copy.", comment: "Delete chat confirmation; the argument is the other person's name"), partnerName))
                 }
             }
     }

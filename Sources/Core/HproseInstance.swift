@@ -9208,13 +9208,12 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     }
 
     /// One page of a conversation from the account's root node, both directions,
-    /// newest first. Page 0 holds the newest `pageSize` messages. Read-only.
-    func fetchChatHistory(with otherId: MimeiId, page: Int, pageSize: Int) async throws -> [ChatMessage] {
-        try await decodeChatMessages(invokeOwnMessageStore(entry: "message_history", params: [
-            "otherid": otherId,
-            "pn": page,
-            "ps": pageSize
-        ]))
+    /// newest first. Page 0 holds the newest `pageSize` messages; with `before`
+    /// (milliseconds), the newest ones stored before that time. Read-only.
+    func fetchChatHistory(with otherId: MimeiId, page: Int, pageSize: Int, before: Int64? = nil) async throws -> [ChatMessage] {
+        var params: [String: Any] = ["otherid": otherId, "pn": page, "ps": pageSize]
+        if let before { params["before"] = before }
+        return try await decodeChatMessages(invokeOwnMessageStore(entry: "message_history", params: params))
     }
 
     /// Deletes this account's copy of one conversation on its root node. The
@@ -9281,7 +9280,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         
         let rawResponse = await invokeRunMApp(using: client, entry: entry, params: params)
         // A failed check reads as "no messages" — deliberately. The app-wide
-        // 60-second poll retries soon enough that surfacing transient check
+        // 180-second poll retries soon enough that surfacing transient check
         // failures would only add noise.
         let unwrappedResponse = try? Self.unwrapV2Response(rawResponse)
         let response = unwrappedResponse as? [[String: Any]] ?? []

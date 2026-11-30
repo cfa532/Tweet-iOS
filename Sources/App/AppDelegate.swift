@@ -669,13 +669,13 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         startPeriodicMessageCheck()
     }
 
-    /// Start the 60-second new-message poll (immediately, then repeating).
+    /// Start the 180-second new-message poll (immediately, then repeating).
     /// The check is read-only and silent in the foreground — it updates the
     /// unread count and badge; local notifications fire only from the
     /// background-task paths.
     private func startPeriodicMessageCheck() {
         guard messageCheckTimer == nil else { return }
-        messageCheckTimer = Timer.scheduledTimer(withTimeInterval: 60.0, repeats: true) { _ in
+        messageCheckTimer = Timer.scheduledTimer(withTimeInterval: 180.0, repeats: true) { _ in
             Task {
                 await ChatSessionManager.shared.checkBackendForNewMessages(suppressNotifications: true)
             }
@@ -683,7 +683,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
         Task {
             await ChatSessionManager.shared.checkBackendForNewMessages(suppressNotifications: true)
         }
-        print("[AppDelegate] Started app-wide message check (60s)")
+        print("[AppDelegate] Started app-wide message check (180s)")
     }
 
     private func stopPeriodicMessageCheck() {

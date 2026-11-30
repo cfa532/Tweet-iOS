@@ -376,7 +376,7 @@
 "Share Profile" = "プロフィールを共有";
 "Mute User" = "ユーザーをミュート";
 "Report User" = "ユーザーを報告";
-"Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation." = "%@とのチャットを削除してもよろしいですか？この会話のすべてのメッセージが永久に削除されます。";
+"Delete the chat with %@? All its messages will be permanently deleted from this device and from the server. The other person keeps their copy." = "%@とのチャットを削除しますか？この会話のすべてのメッセージがこの端末とサーバーから完全に削除されます。相手側のコピーは残ります。";
 "Delete Chat" = "チャットを削除";
 
 // MARK: - Success Messages
@@ -461,7 +461,6 @@
 "%@ %@" = "%@ %@";
 
 // MARK: - Chat Messages
-"Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation." = "%@とのチャットを削除してもよろしいですか？この操作により、この会話のすべてのメッセージが永久に削除されます。";
 "Receipt ID: %@" = "受信者ID: %@";
 "Sent" = "送信済み";
 "Received" = "受信済み";

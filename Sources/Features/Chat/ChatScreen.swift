@@ -45,10 +45,13 @@ struct ChatScreen: View {
         self._user = State(initialValue: cachedUser.username == nil ? nil : cachedUser)
     }
 
-    // Pagination states
+    // Pagination states. Older messages come from the local cache first
+    // (currentOffset counts the cached ones not yet shown), then from the
+    // account's root node, paged back from the oldest message held here.
     @State private var currentOffset = 0
-    @State private var hasMoreMessages = true
+    @State private var serverHistory = ServerHistory.more
     @State private var isLoadingMore = false
+    @State private var isPullRefreshing = false
     @State private var shouldScrollToBottom = false
     @State private var isLoadMoreEnabled = false
     @State private var shouldAnimateScroll = true
@@ -215,27 +218,29 @@ struct ChatScreen: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 8) {
-                    // Load more indicator at TOP (for loading older messages)
+                    // Load more indicator at TOP (for loading older messages). A pull
+                    // shows the system's refresh spinner instead of this one.
                     if hasMoreMessages && !messages.isEmpty && isLoadMoreEnabled {
                         if isLoadingMore {
-                            HStack {
-                                Spacer()
-                                ProgressView()
-                                    .padding()
-                                Spacer()
+                            if !isPullRefreshing {
+                                HStack {
+                                    Spacer()
+                                    ProgressView()
+                                        .padding()
+                                    Spacer()
+                                }
                             }
                         } else {
                             Color.clear
                                 .frame(height: 1)
                                 .onAppear {
-                                    loadMoreMessages()
+                                    Task { await loadOlderMessages() }
                                 }
                         }
                     }
-                    
-                    // Show "No more messages" indicator at the top when reached the beginning
-                    // Only show if there are enough messages to fill roughly one screen
-                    if !hasMoreMessages && messages.count > 10 && isLoadMoreEnabled {
+
+                    // Show "No more messages" at the top once the server has nothing older
+                    if currentOffset == 0 && serverHistory == .reachedStart && !messages.isEmpty {
                         HStack {
                             Spacer()
                             VStack(spacing: 4) {
@@ -285,6 +290,16 @@ struct ChatScreen: View {
             }
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.top, for: .alignment)
+            .refreshable {
+                // Pulling down at the top loads older messages; after a failed
+                // server request it is also the retry.
+                isPullRefreshing = true
+                defer { isPullRefreshing = false }
+                if serverHistory == .failed {
+                    serverHistory = .more
+                }
+                await loadOlderMessages()
+            }
             .onChange(of: shouldScrollToBottom) { _, newValue in
                 guard newValue, let lastMessage = displayedMessages.last else { return }
 
@@ -806,6 +821,11 @@ struct ChatScreen: View {
         if localMessages.isEmpty {
             do {
                 localMessages = try await chatSessionManager.restoreRecentMessages(with: receiptId)
+                // The restore stops at a short page, so fewer than two full pages
+                // means it reached the start of the conversation.
+                if localMessages.count < 2 * ChatSessionManager.historyPageSize {
+                    serverHistory = .reachedStart
+                }
                 print("[ChatScreen] Restored \(localMessages.count) messages from the server")
             } catch {
                 print("[ChatScreen] Error restoring messages from the server: \(error)")
@@ -821,7 +841,6 @@ struct ChatScreen: View {
             currentOffset = max(0, sortedMessages.count - 10)
             let initialMessages = Array(sortedMessages.suffix(10))
             messages = initialMessages
-            hasMoreMessages = currentOffset > 0
             isLoadMoreEnabled = false
             
             print("[ChatScreen] Loaded \(initialMessages.count) initial messages from cache (total cached: \(sortedMessages.count), hasMore: \(hasMoreMessages))")
@@ -859,7 +878,6 @@ struct ChatScreen: View {
 
                     // Update offset to account for new messages
                     currentOffset = max(0, allCachedMessages.count - messages.count)
-                    hasMoreMessages = currentOffset > 0
 
                     // Scroll to bottom when new messages arrive
                     shouldAnimateScroll = true
@@ -885,47 +903,78 @@ struct ChatScreen: View {
         }
     }
     
-    private func loadMoreMessages() {
-        guard hasMoreMessages && !isLoadingMore else { return }
-        
+    /// Where paging back stands on the server once the local cache is shown.
+    private enum ServerHistory {
+        case more          // the server may hold older messages
+        case failed        // the last request failed; a pull retries it
+        case reachedStart  // nothing older is stored
+    }
+
+    private static let olderPageSize = 20
+
+    /// True while scrolling to the top should load another page.
+    private var hasMoreMessages: Bool {
+        currentOffset > 0 || serverHistory == .more
+    }
+
+    /// Identifies a message across its local and server copies. A message this
+    /// device sent keeps a local id, but the server copy carries the same author
+    /// and millisecond timestamp (the encoder truncates to milliseconds; the
+    /// small bias absorbs the decoder's floating-point division).
+    private func historyKey(_ message: ChatMessage) -> String {
+        "\(message.authorId)|\(Int64((message.timestamp * 1000 + 0.001).rounded(.down)))"
+    }
+
+    /// Prepends one page of older messages: from the local cache while it has
+    /// any not yet shown, then from the server, before the oldest message held.
+    private func loadOlderMessages() async {
+        guard !isLoadingMore else { return }
         isLoadingMore = true
-        
+        defer { isLoadingMore = false }
+
         // Capture the first visible message to restore scroll position
         let anchorMessageId = messages.first?.id
-        
-        Task {
-            await MainActor.run {
-                // Calculate how many more messages to load
-                let messagesToLoad = min(20, currentOffset)
-                guard messagesToLoad > 0 else {
-                    hasMoreMessages = false
-                    isLoadingMore = false
-                    return
+
+        if currentOffset > 0 {
+            let newOffset = max(0, currentOffset - Self.olderPageSize)
+            messages = Array(allCachedMessages[newOffset..<currentOffset]) + messages
+            currentOffset = newOffset
+            print("[ChatScreen] Loaded older messages from cache (offset: \(currentOffset), total: \(messages.count))")
+        } else if serverHistory == .more {
+            do {
+                let before = allCachedMessages.first.map { Int64(($0.timestamp * 1000).rounded(.down)) }
+                let batch = try await HproseInstance.shared.fetchChatHistory(
+                    with: receiptId, page: 0, pageSize: Self.olderPageSize, before: before
+                )
+                let known = Set(allCachedMessages.map(historyKey))
+                let older = batch.filter { isValidChatMessage($0) && !known.contains(historyKey($0)) }
+                chatRepository.addMessagesToCoreData(older)
+                allCachedMessages = (older + allCachedMessages).sorted { $0.timestamp < $1.timestamp }
+                messages = (older + messages).sorted { $0.timestamp < $1.timestamp }
+                // A short page is the start of the conversation. A page that adds
+                // nothing would be asked for again with the same cursor, so it ends
+                // paging too.
+                if batch.count < Self.olderPageSize || older.isEmpty {
+                    serverHistory = .reachedStart
                 }
-                
-                // Get the next 20 older messages
-                let newOffset = currentOffset - messagesToLoad
-                let olderMessages = Array(allCachedMessages[newOffset..<currentOffset])
-                
-                // Prepend older messages to the current list
-                messages = olderMessages + messages
-                currentOffset = newOffset
-                hasMoreMessages = currentOffset > 0
-                
-                print("[ChatScreen] Loaded \(messagesToLoad) more messages (offset: \(currentOffset), total: \(messages.count), hasMore: \(hasMoreMessages))")
-                
-                isLoadingMore = false
-                
-                // Restore scroll position to the anchor message after a brief delay
-                if let anchorId = anchorMessageId, let proxy = scrollProxy {
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
-                        proxy.scrollTo(anchorId, anchor: .top)
-                    }
-                }
+                print("[ChatScreen] Loaded \(older.count) older messages from the server (total: \(messages.count))")
+            } catch {
+                serverHistory = .failed
+                print("[ChatScreen] Error loading older messages from the server: \(error)")
+                showToastMessage(ErrorMessageHelper.userFriendlyMessage(from: error), type: .error)
+            }
+        } else {
+            return
+        }
+
+        // Restore scroll position to the anchor message after a brief delay
+        if let anchorId = anchorMessageId, let proxy = scrollProxy {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.05) {
+                proxy.scrollTo(anchorId, anchor: .top)
             }
         }
     }
-    
+
     // MARK: - Helper Methods
     
     /// Validates if a chat message has a valid chatSessionId
@@ -1029,15 +1078,15 @@ struct ChatScreen: View {
         // Stop any existing timer first
         stopPeriodicMessageRefresh()
 
-        // Start timer to refresh messages every 15 seconds
+        // Start timer to refresh messages every 30 seconds
         // NOTE: Can't use [weak self] for structs (SwiftUI Views), but timer is invalidated in stopPeriodicMessageRefresh()
-        messageRefreshTimer = Timer.scheduledTimer(withTimeInterval: 15.0, repeats: true) { _ in
+        messageRefreshTimer = Timer.scheduledTimer(withTimeInterval: 30.0, repeats: true) { _ in
             Task {
                 await refreshMessagesFromBackend()
             }
         }
 
-        print("[ChatScreen] Started periodic message refresh timer (15 seconds)")
+        print("[ChatScreen] Started periodic message refresh timer (30 seconds)")
     }
 
     private func stopPeriodicMessageRefresh() {
@@ -1302,7 +1351,6 @@ struct ChatScreen: View {
                     
                     // Update offset to account for new messages
                     currentOffset = max(0, allCachedMessages.count - messages.count)
-                    hasMoreMessages = currentOffset > 0
                     
                     // Scroll to bottom for new messages
                     shouldAnimateScroll = true

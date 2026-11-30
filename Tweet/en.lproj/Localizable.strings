@@ -407,7 +407,7 @@
 "Block User" = "Block User";
 "Mute User" = "Mute User";
 "Report User" = "Report User";
-"Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation." = "Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation.";
+"Delete the chat with %@? All its messages will be permanently deleted from this device and from the server. The other person keeps their copy." = "Delete the chat with %@? All its messages will be permanently deleted from this device and from the server. The other person keeps their copy.";
 "Delete Chat" = "Delete Chat";
 
 // MARK: - Success Messages
@@ -535,7 +535,6 @@
 "%d attachments" = "%d attachments";
 
 // MARK: - Chat Messages
-"Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation." = "Are you sure you want to delete the chat with %@? This will permanently delete all messages in this conversation.";
 "Receipt ID: %@" = "Receipt ID: %@";
 "Sent" = "Sent";
 "Received" = "Received";

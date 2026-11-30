@@ -88,7 +88,7 @@ class ChatSessionManager: ObservableObject {
     /// - Parameter suppressNotifications: If true, only updates badge, doesn't trigger notifications
     func checkBackendForNewMessages(suppressNotifications: Bool = false) async {
         // A failed check reads as "no messages" and waits for the next poll —
-        // the app-wide 60-second timer makes that cheap.
+        // the app-wide 180-second timer makes that cheap.
         let newMessages = (try? await hproseInstance.checkNewMessages()) ?? []
         if !newMessages.isEmpty {
                 print("[ChatSessionManager] Found \(newMessages.count) new messages from backend")
