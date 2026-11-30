@@ -814,6 +814,7 @@ struct ChatScreen: View {
     private func loadMessages() async {
         // FIRST: Load cached messages immediately for instant display
         var localMessages = chatRepository.getMessages(for: receiptId)
+        let hadCachedMessages = !localMessages.isEmpty
         // A conversation this device holds nothing of (a reinstall, or another
         // device) may still be on the account's root node: restore its two newest
         // pages. message_fetch below still delivers what is unread; the two overlap
@@ -851,6 +852,31 @@ struct ChatScreen: View {
             }
         }
         
+        // Messages from this account's other devices, in either direction, reach
+        // this device only through the server's copy of the conversation: merge
+        // its newest page. (A conversation restored above already has it.)
+        if hadCachedMessages {
+            do {
+                let newest = try await HproseInstance.shared.fetchChatHistory(
+                    with: receiptId, page: 0, pageSize: Self.olderPageSize
+                )
+                let unseen = unseenServerMessages(in: newest)
+                if !unseen.isEmpty {
+                    // Keep the shown window's start; unseen messages older than it
+                    // wait in the cache for scrolling up.
+                    let windowStart = messages.first?.timestamp ?? -.infinity
+                    allCachedMessages = (allCachedMessages + unseen).sorted { $0.timestamp < $1.timestamp }
+                    messages = allCachedMessages.filter { $0.timestamp >= windowStart }
+                    currentOffset = allCachedMessages.count - messages.count
+                    shouldAnimateScroll = false
+                    shouldScrollToBottom = true
+                }
+                print("[ChatScreen] Merged \(unseen.count) messages from the server's newest page")
+            } catch {
+                print("[ChatScreen] Error syncing the newest messages from the server: \(error)")
+            }
+        }
+
         // THEN: Fetch new messages from backend in the background
         do {
             let backendMessages = try await HproseInstance.shared.fetchMessages(senderId: receiptId)
@@ -925,6 +951,15 @@ struct ChatScreen: View {
         "\(message.authorId)|\(Int64((message.timestamp * 1000 + 0.001).rounded(.down)))"
     }
 
+    /// The messages of a server page this device does not hold yet, saved to the
+    /// local cache.
+    private func unseenServerMessages(in batch: [ChatMessage]) -> [ChatMessage] {
+        let known = Set(allCachedMessages.map(historyKey))
+        let unseen = batch.filter { isValidChatMessage($0) && !known.contains(historyKey($0)) }
+        chatRepository.addMessagesToCoreData(unseen)
+        return unseen
+    }
+
     /// Prepends one page of older messages: from the local cache while it has
     /// any not yet shown, then from the server, before the oldest message held.
     private func loadOlderMessages() async {
@@ -946,9 +981,7 @@ struct ChatScreen: View {
                 let batch = try await HproseInstance.shared.fetchChatHistory(
                     with: receiptId, page: 0, pageSize: Self.olderPageSize, before: before
                 )
-                let known = Set(allCachedMessages.map(historyKey))
-                let older = batch.filter { isValidChatMessage($0) && !known.contains(historyKey($0)) }
-                chatRepository.addMessagesToCoreData(older)
+                let older = unseenServerMessages(in: batch)
                 allCachedMessages = (older + allCachedMessages).sorted { $0.timestamp < $1.timestamp }
                 messages = (older + messages).sorted { $0.timestamp < $1.timestamp }
                 // A short page is the start of the conversation. A page that adds

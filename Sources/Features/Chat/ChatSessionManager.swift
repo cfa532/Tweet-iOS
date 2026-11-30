@@ -292,18 +292,31 @@ class ChatSessionManager: ObservableObject {
     /// gets its two newest pages. Unread state is left to the new-message check.
     /// - Returns: How many conversations the server holds.
     func loadChatHistoryFromServer() async throws -> Int {
+        let count = try await applyServerConversations(restoringMissingMessages: true)
+        print("[ChatSessionManager] Restored \(count) conversations from the server")
+        return count
+    }
+
+    /// Brings every chat's preview up to the newest message the server holds, in
+    /// either direction. The new-message check reports only unread messages
+    /// received, so without this a message this account sent from another device,
+    /// or one read there first, never reaches this device's chat list.
+    func syncConversationsFromServer() async throws {
+        _ = try await applyServerConversations(restoringMissingMessages: false)
+    }
+
+    private func applyServerConversations(restoringMissingMessages: Bool) async throws -> Int {
         ensureSessionsLoaded()
         let userId = hproseInstance.appUser.mid
         let newestMessages = try await hproseInstance.fetchChatConversations()
         for newest in newestMessages {
             let partnerId = newest.authorId == userId ? newest.receiptId : newest.authorId
-            if chatCacheManager.fetchMessages(for: partnerId, userId: userId).isEmpty {
+            if restoringMissingMessages, chatCacheManager.fetchMessages(for: partnerId, userId: userId).isEmpty {
                 _ = try await restoreRecentMessages(with: partnerId)
             }
             await updateOrCreateChatSession(senderId: partnerId, message: newest, hasNews: false)
         }
         updateUnreadMessageCount()
-        print("[ChatSessionManager] Restored \(newestMessages.count) conversations from the server")
         return newestMessages.count
     }
 

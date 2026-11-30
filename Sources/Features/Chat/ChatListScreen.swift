@@ -161,8 +161,17 @@ struct ChatListScreen: View {
                 }
             }
             .onAppear {
-                // Always check for new messages when view appears, but don't reload existing sessions
+                // Every time the list appears: bring each chat's preview up to the
+                // server's newest message (sent or received, from any device), then
+                // check for unread messages to mark.
                 Task {
+                    if !hproseInstance.appUser.isGuest {
+                        do {
+                            try await chatSessionManager.syncConversationsFromServer()
+                        } catch {
+                            print("[ChatListScreen] Error syncing chats from the server: \(error)")
+                        }
+                    }
                     await chatSessionManager.checkBackendForNewMessages()
                 }
 
