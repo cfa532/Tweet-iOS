@@ -22,9 +22,6 @@ class ChatSessionManager: ObservableObject {
     // Track which messages have already been notified to prevent duplicates
     private var notifiedMessageIds: Set<String> = []
     
-    // Track deleted sessions to prevent them from being recreated by checkBackendForNewMessages
-    private var deletedSessionIds: Set<String> = []
-
     private let chatCacheManager = ChatCacheManager.shared
     private let hproseInstance = HproseInstance.shared
     
@@ -103,14 +100,10 @@ class ChatSessionManager: ObservableObject {
                 
                 // Update or create chat sessions (only add new ones, don't overwrite existing)
                 for (partnerId, messages) in messagesByPartner {
-                    // Skip if this session was explicitly deleted by the user
-                    if deletedSessionIds.contains(partnerId) {
-                        print("[ChatSessionManager] Skipping session creation for \(partnerId) - user deleted this session")
-                        continue
-                    }
-                    
-                    // Use the last message from the array (newest message)
-                    if let lastMessage = messages.last {
+                    // Use the last message from the array (newest message), summarized like
+                    // every other session write: an attachment-only message has no text, and
+                    // the chat list hides read sessions without it.
+                    if let lastMessage = messages.last.map(summarizedMessage) {
                         // Check if session already exists using the other party's ID
                         let existingSession = chatSessions.first { session in
                             session.receiptId == partnerId
@@ -194,13 +187,6 @@ class ChatSessionManager: ObservableObject {
                 otherPartyId = message.authorId
             }
             
-            // If this session was previously deleted, remove it from the deleted set
-            // since the user is now starting a new conversation
-            if deletedSessionIds.contains(otherPartyId) {
-                deletedSessionIds.remove(otherPartyId)
-                print("[ChatSessionManager] Removed \(otherPartyId) from deleted sessions - starting new conversation")
-            }
-            
             if let existingIndex = chatSessions.firstIndex(where: { session in
                 session.receiptId == otherPartyId
             }) {
@@ -272,8 +258,12 @@ class ChatSessionManager: ObservableObject {
         }
     }
     
-    /// Remove a chat session and all associated messages
-    func removeChatSession(receiptId: MimeiId) {
+    /// Remove a chat session and all associated messages, on the server first.
+    /// Deleting the server copy also clears its unread state there, so the
+    /// new-message check cannot bring the session back; a failed server delete
+    /// leaves the local copy in place.
+    func removeChatSession(receiptId: MimeiId) async throws {
+        try await hproseInstance.deleteChatConversation(with: receiptId)
         let userId = hproseInstance.appUser.mid
         
         // First, explicitly delete all messages for this conversation
@@ -287,13 +277,51 @@ class ChatSessionManager: ObservableObject {
         // Remove from local array
         chatSessions.removeAll { $0.receiptId == receiptId }
         
-        // Mark this session as deleted to prevent recreation from backend messages
-        deletedSessionIds.insert(receiptId)
-        
         // Update unread count after deletion
         updateUnreadMessageCount()
         
-        print("[ChatSessionManager] Removed chat session and all messages for \(receiptId), marked as deleted")
+        print("[ChatSessionManager] Removed chat session and all messages for \(receiptId)")
+    }
+
+    /// Messages per page when restoring a conversation from the server.
+    static let historyPageSize = 20
+
+    /// Rebuilds the chat list from the conversations kept on the account's root
+    /// node (after a reinstall, for example). Every conversation gets a session
+    /// from its newest message; one with no messages cached on this device also
+    /// gets its two newest pages. Unread state is left to the new-message check.
+    /// - Returns: How many conversations the server holds.
+    func loadChatHistoryFromServer() async throws -> Int {
+        ensureSessionsLoaded()
+        let userId = hproseInstance.appUser.mid
+        let newestMessages = try await hproseInstance.fetchChatConversations()
+        for newest in newestMessages {
+            let partnerId = newest.authorId == userId ? newest.receiptId : newest.authorId
+            if chatCacheManager.fetchMessages(for: partnerId, userId: userId).isEmpty {
+                _ = try await restoreRecentMessages(with: partnerId)
+            }
+            await updateOrCreateChatSession(senderId: partnerId, message: newest, hasNews: false)
+        }
+        updateUnreadMessageCount()
+        print("[ChatSessionManager] Restored \(newestMessages.count) conversations from the server")
+        return newestMessages.count
+    }
+
+    /// Downloads a conversation's two newest pages from the server into the local
+    /// cache, for a conversation this device holds no messages of, and returns them
+    /// oldest first. Used by the chat list's history restore and by a chat screen
+    /// opened with an empty cache.
+    func restoreRecentMessages(with partnerId: MimeiId) async throws -> [ChatMessage] {
+        var restored: [ChatMessage] = []
+        for page in 0..<2 {
+            let batch = try await hproseInstance.fetchChatHistory(
+                with: partnerId, page: page, pageSize: Self.historyPageSize
+            )
+            restored += batch
+            if batch.count < Self.historyPageSize { break }
+        }
+        restored.forEach { chatCacheManager.saveChatMessage($0) }
+        return restored.sorted { $0.timestamp < $1.timestamp }
     }
     
     /// Clear all chat sessions

@@ -857,3 +857,7 @@
 "Camera access is needed to scan the pairing code." = "ペアリングコードをスキャンするにはカメラへのアクセスが必要です。";
 "Camera unavailable" = "カメラを使用できません";
 "Allow camera access" = "カメラへのアクセスを許可";
+
+/* Chat history from the server */
+"Load Chat History" = "チャット履歴を読み込む";
+"Loaded %d chats from the server" = "サーバーから %d 件のチャットを読み込みました";

@@ -13,6 +13,7 @@ struct ChatListScreen: View {
     @State private var followingUsers: [User] = []
     @State private var isLoadingFollowings = false
     @State private var showStartNewChat = false
+    @State private var isLoadingHistory = false
     @EnvironmentObject private var hproseInstance: HproseInstance
 
     init(navigationPath: Binding<NavigationPath>, onProfileNavigate: (() -> Void)? = nil, onChatNavigate: (() -> Void)? = nil, onShowLogin: (() -> Void)? = nil, onShowToast: ((String, Bool) -> Void)? = nil) {
@@ -63,11 +64,25 @@ struct ChatListScreen: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(action: {
-                        showStartNewChat = true
-                    }) {
-                        Image(systemName: "plus")
-                            .font(.system(size: 18, weight: .medium))
+                    Menu {
+                        Button {
+                            showStartNewChat = true
+                        } label: {
+                            Label(LocalizedStringKey("Start Chat"), systemImage: "square.and.pencil")
+                        }
+                        Button {
+                            Task { await loadChatHistory() }
+                        } label: {
+                            Label(LocalizedStringKey("Load Chat History"), systemImage: "icloud.and.arrow.down")
+                        }
+                        .disabled(isLoadingHistory || hproseInstance.appUser.isGuest)
+                    } label: {
+                        if isLoadingHistory {
+                            ProgressView()
+                        } else {
+                            Image(systemName: "ellipsis.circle")
+                                .font(.system(size: 18, weight: .medium))
+                        }
                     }
                 }
             }
@@ -126,7 +141,11 @@ struct ChatListScreen: View {
                 // Only load chat sessions if they're empty
                 if chatSessionManager.chatSessions.isEmpty {
                     await loadChatSessions()
-                    // Also load followings when no chats exist
+                }
+                // This screen is rebuilt on every tab switch, so followings must load
+                // whenever the followings list is what the screen shows — the filtered
+                // sessions, not the raw ones.
+                if currentUserSessions.isEmpty {
                     await loadFollowings()
                 }
             }
@@ -192,12 +211,30 @@ struct ChatListScreen: View {
     
     private func confirmDeleteChatSession() {
         guard let session = sessionToDelete else { return }
-        
-        // Delete from Core Data (this will cascade delete all messages)
-        chatSessionManager.removeChatSession(receiptId: session.receiptId)
-        
         sessionToDelete = nil
         showDeleteConfirmation = false
+
+        // Deletes the server copy first; the local copy goes only once that succeeds.
+        Task {
+            do {
+                try await chatSessionManager.removeChatSession(receiptId: session.receiptId)
+            } catch {
+                onShowToast?(ErrorMessageHelper.userFriendlyMessage(from: error), true)
+            }
+        }
+    }
+
+    // MARK: - Chat History
+
+    private func loadChatHistory() async {
+        isLoadingHistory = true
+        defer { isLoadingHistory = false }
+        do {
+            let count = try await chatSessionManager.loadChatHistoryFromServer()
+            onShowToast?(String(format: NSLocalizedString("Loaded %d chats from the server", comment: "Chat history restored"), count), false)
+        } catch {
+            onShowToast?(ErrorMessageHelper.userFriendlyMessage(from: error), true)
+        }
     }
     
     // MARK: - Followings Loading

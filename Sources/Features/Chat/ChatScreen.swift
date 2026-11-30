@@ -38,8 +38,13 @@ struct ChatScreen: View {
         self.onProfileNavigate = onProfileNavigate
         self.onShowLogin = onShowLogin
         self.onShowToast = onShowToast
+        // Show the recipient from cache right away. loadUser() still runs route
+        // discovery for a fresh route (media is served from the sender's node), but
+        // the header and messages no longer wait behind it.
+        let cachedUser = User.getInstance(mid: receiptId)
+        self._user = State(initialValue: cachedUser.username == nil ? nil : cachedUser)
     }
-    
+
     // Pagination states
     @State private var currentOffset = 0
     @State private var hasMoreMessages = true
@@ -120,8 +125,10 @@ struct ChatScreen: View {
                 // Register chat session with video manager
                 ChatVideoManager.shared.registerChatSession(receiptId: receiptId)
                 ChatVideoManager.shared.setChatVisibility(receiptId: receiptId, isVisible: true)
-                await loadUser()
+                // Cached messages do not depend on the recipient's fresh route.
+                async let userLoaded: Void = loadUser()
                 await loadMessages()
+                await userLoaded
                 messagesLoaded = true  // Trigger scroll restoration
                 
                 startPeriodicMessageRefresh()
@@ -791,7 +798,19 @@ struct ChatScreen: View {
     
     private func loadMessages() async {
         // FIRST: Load cached messages immediately for instant display
-        let localMessages = chatRepository.getMessages(for: receiptId)
+        var localMessages = chatRepository.getMessages(for: receiptId)
+        // A conversation this device holds nothing of (a reinstall, or another
+        // device) may still be on the account's root node: restore its two newest
+        // pages. message_fetch below still delivers what is unread; the two overlap
+        // only in messages with the same stamp-derived id, which it skips.
+        if localMessages.isEmpty {
+            do {
+                localMessages = try await chatSessionManager.restoreRecentMessages(with: receiptId)
+                print("[ChatScreen] Restored \(localMessages.count) messages from the server")
+            } catch {
+                print("[ChatScreen] Error restoring messages from the server: \(error)")
+            }
+        }
         let validLocalMessages = localMessages.filter { isValidChatMessage($0) }
         let sortedMessages = validLocalMessages.sorted { $0.timestamp < $1.timestamp }
         

@@ -859,3 +859,7 @@
 "Camera access is needed to scan the pairing code." = "Camera access is needed to scan the pairing code.";
 "Camera unavailable" = "Camera unavailable";
 "Allow camera access" = "Allow camera access";
+
+/* Chat history from the server */
+"Load Chat History" = "Load Chat History";
+"Loaded %d chats from the server" = "Loaded %d chats from the server";

@@ -158,7 +158,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             return params["appuserid"] as? String
         case "delete_tweet", "admin_mutate_tweet",
              "toggle_following", "toggle_bookmark", "block_user", "remove_blacklisted_relationship",
-             "set_user_avatar", "delete_account", "message_outgoing", "message_fetch", "share_file":
+             "set_user_avatar", "delete_account", "message_outgoing", "message_fetch",
+             "message_conversations", "message_history", "message_delete", "share_file":
             return params["userid"] as? String
         case "add_tweet":
             return field("authorId", inJSON: "tweet")
@@ -9199,6 +9200,61 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         }
     }
     
+    /// Newest stored message of every conversation the account has on its root
+    /// node, sent or received, newest conversation first. Read-only for the
+    /// conversations themselves: nothing is marked read.
+    func fetchChatConversations() async throws -> [ChatMessage] {
+        try await decodeChatMessages(invokeOwnMessageStore(entry: "message_conversations", params: [:]))
+    }
+
+    /// One page of a conversation from the account's root node, both directions,
+    /// newest first. Page 0 holds the newest `pageSize` messages. Read-only.
+    func fetchChatHistory(with otherId: MimeiId, page: Int, pageSize: Int) async throws -> [ChatMessage] {
+        try await decodeChatMessages(invokeOwnMessageStore(entry: "message_history", params: [
+            "otherid": otherId,
+            "pn": page,
+            "ps": pageSize
+        ]))
+    }
+
+    /// Deletes this account's copy of one conversation on its root node. The
+    /// correspondent keeps theirs.
+    func deleteChatConversation(with otherId: MimeiId) async throws {
+        _ = try await invokeOwnMessageStore(entry: "message_delete", params: ["otherid": otherId])
+    }
+
+    /// The message store lives on the account's root node, so these entries go to
+    /// the writable route, as message_fetch does.
+    private func invokeOwnMessageStore(entry: String, params: [String: Any]) async throws -> Any? {
+        let (appUserMid, appUserWritableUrl) = await MainActor.run { (self.appUser.mid, self.appUser.writableUrl) }
+        if appUserWritableUrl == nil {
+            _ = try await self.appUser.resolveWritableUrl()
+        }
+        guard let client = await self.appUser.writableClient(timeout: 15) else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Client not initialized", comment: "Client initialization error")])
+        }
+        var requestParams = params
+        requestParams["aid"] = appId
+        requestParams["ver"] = "last"
+        requestParams["version"] = "v2"
+        requestParams["userid"] = appUserMid
+        let rawResponse = await invokeRunMApp(using: client, entry: entry, params: requestParams)
+        return try Self.unwrapV2Response(rawResponse)
+    }
+
+    nonisolated private func decodeChatMessages(_ response: Any?) -> [ChatMessage] {
+        let messageArray = response as? [[String: Any]] ?? []
+        return messageArray.compactMap { messageData in
+            do {
+                let jsonData = try JSONSerialization.data(withJSONObject: messageData)
+                return try JSONDecoder().decode(ChatMessage.self, from: jsonData)
+            } catch {
+                hproseError("[decodeChatMessages] Error decoding message: \(error)")
+                return nil
+            }
+        }
+    }
+
     /// Check for new incoming messages (only check, do not fetch them)
     func checkNewMessages() async throws -> [ChatMessage] {
         // Phase A (demotion prep): snapshot @MainActor appUser reads.
@@ -9483,7 +9539,8 @@ extension HproseInstance {
              "toggle_following", "toggle_followed", "toggle_follower", "toggle_pinned_tweet",
              "toggle_tweet_privacy", "retweet_added", "retweet_removed", "block_user",
              "remove_blacklisted_relationship", "set_author_core_data", "set_user_avatar", "delete_account",
-             "message_outgoing", "message_fetch", "share_file",
+             "message_outgoing", "message_fetch", "message_conversations", "message_history",
+             "message_delete", "share_file",
              "resync_user", "sync_user", "refresh_tweet", "update_following_tweets":
             // Includes explicit recovery: it must stay on the requested access
             // node and must not silently turn into an ordinary root read.

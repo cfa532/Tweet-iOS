@@ -864,3 +864,7 @@
 "Camera access is needed to scan the pairing code." = "需要相机权限才能扫描配对码。";
 "Camera unavailable" = "相机不可用";
 "Allow camera access" = "允许访问相机";
+
+/* Chat history from the server */
+"Load Chat History" = "加载聊天记录";
+"Loaded %d chats from the server" = "已从服务器加载 %d 个聊天";
