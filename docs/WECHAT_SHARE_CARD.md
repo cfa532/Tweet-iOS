@@ -18,6 +18,46 @@ The title is the first 23 characters of the body, with no ellipsis. The summary
 starts at character 24. The two lines therefore read as one continuous text
 instead of repeating or dropping content.
 
+
+## Current Status (2026-12-01)
+
+Implemented and deployed:
+
+- iOS Debug build (`com.example.Tweet.debug`, "Tweetd") uses a native URL
+  item plus an optional app-generated thumbnail.
+- Top-right menu links use `https://t1.www33.shop`.
+- Bottom-right button links use `https://dtweet.com`.
+- Worker: `5798b6fe-e98d-4f60-a9f1-0840bc8ee685`.
+- TweetWeb release on gen8 `tweet1`: versions `1544`, `1546`, `1547`, `1548`,
+  `last`; the same `dist` is deployed to Cloudflare.
+- av1 nginx: t1 serves HTTPS, HTTP browser links upgrade to HTTPS, and HTTP
+  API paths remain proxied for the Worker.
+- t1 nginx backups:
+  `/etc/nginx/backups/leither-fireshare.before-t1-card-1796095848` and
+  `/etc/nginx/backups/leither-fireshare.before-https-1796097747`.
+
+Verified on 2026-12-01:
+
+- `https://t1.www33.shop/` returns HTTP 200.
+- `http://t1.www33.shop/getvar?name=mmprovs...` returns HTTP 200. This is
+  required for Worker provider discovery.
+- Both t1 and dtweet `?card=1` URLs return HTTP 200 with the expected
+  `og:title` and `og:description`.
+- The `.jpg` preview image endpoint returns HTTP 200, `image/jpeg`, 300x300,
+  about 17 KB.
+- Sharing from the app produces a card with title, summary, and (when
+  available) thumbnail. The user confirmed this after the final image fix.
+
+Still pending:
+
+- `com.example.Tweet` (Release/App Store) has not been rebuilt or installed;
+  only the debug build has been validated.
+- If WeChat still shows the generic "无法确认该网页的安全性" page, it is a
+  domain reputation/filing issue; use "申请恢复访问" or WeChat's external-link
+  appeal. The HTTP-encryption warning is addressed by HTTPS.
+- The nginx card proxy uses a static Cloudflare IPv4; update it if the
+  `dtweet.com` A record changes.
+
 ## Final Architecture
 
 ```text
@@ -339,6 +379,18 @@ frame capture is attached as a separate image item as a fallback.
   - `src/components/UserPage.vue`
 - av1 nginx:
   - `/etc/nginx/sites-enabled/leither-fireshare`
+
+## Repository State
+
+Both repositories use the branch `feature/wechat-rich-share`.
+
+- Tweet-iOS: `d15335dd3 Add WeChat rich share card pipeline` and
+  `9ce8ad03 Serve t1 share cards over HTTPS`, plus this document update.
+- TweetWeb: `c0cc859 Remove WeChat-only browser confirmation gates`.
+
+The Tweet-iOS working tree still has a pre-existing local change to
+`Tweet.xcodeproj/xcshareddata/xcschemes/Tweet.xcscheme`; it is intentionally
+not part of the share-card commits.
 
 ## Deployment
 
