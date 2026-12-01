@@ -27,6 +27,11 @@ private extension UIActivity.ActivityType {
     var isLineShare: Bool {
         rawValue == "jp.naver.line" || rawValue.hasPrefix("jp.naver.line.")
     }
+
+    var isWeChatShare: Bool {
+        let value = rawValue.lowercased()
+        return value.contains("wechat") || value.contains("weixin") || value.contains("com.tencent.xin")
+    }
 }
 
 // Global function to format count with abbreviations
@@ -624,25 +629,24 @@ struct TweetActionButtonsView: View {
     }
 
     private func createCustomShareItem() -> CustomShareItem {
-        let shareText = tweetShareText(tweet)
         return CustomShareItem(
-            shareText: shareText,
+            shareText: tweetShareText(tweet, urlOnly: true),
             metadata: sharePreviewMetadata(for: tweet),
             previewImage: attachmentPreviewImage
         )
     }
     
     private func shareActivityItems() -> [Any] {
-        var items: [Any] = [createCustomShareItem()]
-
-        // Add image as separate item — WeChat ignores LPLinkMetadata and needs
-        // a standalone image to show the correct preview in its share sheet.
+        let text = tweetShareText(tweet, cardPreview: true, urlOnly: true)
+        var items: [Any] = []
+        if let url = URL(string: text) {
+            items.append(url)
+        } else {
+            items.append(text)
+        }
         if let previewImage = attachmentPreviewImage {
             items.append(CustomShareImage(image: previewImage))
-        } else if let appIcon = UIImage(named: "ic_splash_r") {
-            items.append(CustomShareImage(image: appIcon))
         }
-
         return items
     }
     
@@ -1567,7 +1571,7 @@ struct TweetActionButtonsView: View {
         }
     }
     
-    private func tweetShareText(_ tweet: Tweet) -> String {
+    private func tweetShareText(_ tweet: Tweet, cardPreview: Bool = false, urlOnly: Bool = false) -> String {
         // Create a share text that includes app branding
         var shareText = ""
         
@@ -1597,15 +1601,26 @@ struct TweetActionButtonsView: View {
         // Every tweet action-bar share uses the dtweet.com app-link format.
         let effectiveParentTweet = parentTweet ?? commentsVM?.parentTweet
         let commentParams = effectiveParentTweet.map { "?fromComment=true&parentTweetId=\($0.mid)&parentAuthorId=\($0.authorId)" } ?? ""
-        let urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
-        
-        // Only add space if there's content before the URL
+        // Force the Worker's explicit OG card response. The timestamp keeps
+        // WeChat from reusing a card cached under an older title/summary.
+        let cardVersion = Int(Date().timeIntervalSince1970)
+        let appId = AppConfig.appId
+        let cardQuery = commentParams.isEmpty
+            ? "?card=1&v=\(cardVersion)&appId=\(appId)"
+            : "\(commentParams)&card=1&v=\(cardVersion)&appId=\(appId)"
+        let linkQuery = cardPreview ? cardQuery : commentParams
+        let urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(linkQuery)"
+
+        if urlOnly {
+            return urlText.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         if !shareText.isEmpty {
             shareText += urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         } else {
             shareText += urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
-        
+
         return shareText
     }
 }
@@ -1630,19 +1645,21 @@ struct ShareSheetView: UIViewControllerRepresentable {
 final class CustomShareItem: NSObject, UIActivityItemSource {
     let shareText: String
     let lineShareText: String?
+    let weChatText: String?
     let metadata: SharePreviewMetadata
     let previewImage: UIImage?
     
-    init(shareText: String, metadata: SharePreviewMetadata, previewImage: UIImage?, lineShareText: String? = nil) {
+    init(shareText: String, metadata: SharePreviewMetadata, previewImage: UIImage?, lineShareText: String? = nil, weChatText: String? = nil) {
         self.shareText = shareText
         self.lineShareText = lineShareText
+        self.weChatText = weChatText
         self.metadata = metadata
         self.previewImage = previewImage
         super.init()
     }
 
     @MainActor
-    convenience init(shareText: String, tweet: Tweet, previewImage: UIImage?, lineShareText: String? = nil) {
+    convenience init(shareText: String, tweet: Tweet, previewImage: UIImage?, lineShareText: String? = nil, weChatText: String? = nil) {
         var attachmentCount = tweet.attachments?.count ?? 0
         if attachmentCount == 0,
            let originalTweetId = tweet.originalTweetId,
@@ -1660,7 +1677,8 @@ final class CustomShareItem: NSObject, UIActivityItemSource {
                 attachmentCount: attachmentCount
             ),
             previewImage: previewImage,
-            lineShareText: lineShareText
+            lineShareText: lineShareText,
+            weChatText: weChatText
         )
     }
     
@@ -1668,9 +1686,18 @@ final class CustomShareItem: NSObject, UIActivityItemSource {
         return shareText
     }
     
+    private func lastURL(in text: String?) -> String? {
+        guard let text, let range = text.range(of: "http", options: .backwards) else { return nil }
+        return String(text[range.lowerBound...]).trimmingCharacters(in: .whitespacesAndNewlines)
+    }
+
     func activityViewController(_ activityViewController: UIActivityViewController, itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
-        // Menu shares can retain the backend URL for other apps. LINE needs
-        // the explicit preview-page text prepared by the share producer.
+        // WeChat builds its card from the URL's OG page; give it only the URL.
+        // The feed menu supplies a dtweet URL here while retaining its backend
+        // URL for other destinations. LINE keeps its prepared preview text.
+        if activityType?.isWeChatShare == true {
+            return lastURL(in: weChatText ?? shareText) ?? shareText
+        }
         if activityType?.isLineShare == true {
             return lineShareText ?? shareText
         }
@@ -1715,60 +1742,10 @@ final class CustomShareItem: NSObject, UIActivityItemSource {
     
     @available(iOS 13.0, *)
     func activityViewControllerLinkMetadata(_ activityViewController: UIActivityViewController) -> LPLinkMetadata? {
-        let shareMetadata = metadata
-        let linkMetadata = LPLinkMetadata()
-
-        // Extract URL from shareText for metadata — required for share sheet to display icon
-        if let range = shareText.range(of: "http", options: .backwards),
-           let url = URL(string: String(shareText[range.lowerBound...])) {
-            linkMetadata.url = url
-        }
-
-        print("DEBUG: [SHARE] Creating link metadata for tweet: \(shareMetadata.tweetId)")
-        print("DEBUG: [SHARE] Tweet title: '\(shareMetadata.title ?? "nil")'")
-        print("DEBUG: [SHARE] Tweet content: '\(shareMetadata.content ?? "nil")'")
-        print("DEBUG: [SHARE] Tweet attachments count: \(shareMetadata.attachmentCount)")
-        
-        // Set the title
-        if let title = shareMetadata.title, !title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            linkMetadata.title = title
-            print("DEBUG: [SHARE] Link metadata title from tweet title: \(title)")
-        } else if let content = shareMetadata.content, !content.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            let maxLength = 80
-            let cleanedContent = content.replacingOccurrences(of: "\n", with: " ").trimmingCharacters(in: .whitespacesAndNewlines)
-            let truncated = cleanedContent.count > maxLength ? String(cleanedContent.prefix(maxLength)) + "..." : cleanedContent
-            linkMetadata.title = truncated
-            print("DEBUG: [SHARE] Link metadata title from tweet content: \(truncated)")
-        } else {
-            // No title or content, compose from first 3 attachment types
-            let attachmentText = shareMetadata.attachmentText
-            linkMetadata.title = attachmentText.isEmpty ? nil : attachmentText
-            print("DEBUG: [SHARE] Link metadata title from attachments: '\(attachmentText)'")
-            print("DEBUG: [SHARE] Final metadata.title value: '\(linkMetadata.title ?? "nil")'")
-        }
-        
-        // Set the icon/thumbnail image
-        if let previewImage = previewImage {
-            linkMetadata.iconProvider = NSItemProvider(object: previewImage)
-            linkMetadata.imageProvider = NSItemProvider(object: previewImage)
-            print("DEBUG: [SHARE] Link metadata created with preview image")
-        } else if let appIcon = UIImage(named: "ic_splash_r") {
-            // No attachments - use app icon as default
-            // Render onto opaque background — LPLinkMetadata won't display transparent images
-            let opaqueIcon: UIImage
-            let size = appIcon.size
-            UIGraphicsBeginImageContextWithOptions(size, true, appIcon.scale)
-            UIColor.black.setFill()
-            UIRectFill(CGRect(origin: .zero, size: size))
-            appIcon.draw(in: CGRect(origin: .zero, size: size))
-            opaqueIcon = UIGraphicsGetImageFromCurrentImageContext() ?? appIcon
-            UIGraphicsEndImageContext()
-            linkMetadata.iconProvider = NSItemProvider(object: opaqueIcon)
-            linkMetadata.imageProvider = NSItemProvider(object: opaqueIcon)
-            print("DEBUG: [SHARE] Link metadata created with app icon fallback (no attachments)")
-        }
-        
-        return linkMetadata
+        // Experiment: omit LPLinkMetadata so WeChat must unfurl the shared
+        // `?card=1` URL instead of using the title-only Apple metadata.
+        // Restore the previous implementation if the experiment fails.
+        nil
     }
 }
 
@@ -1785,8 +1762,9 @@ class CustomShareImage: NSObject, UIActivityItemSource {
     }
     
     func activityViewController(_ activityViewController: UIActivityViewController, itemForActivityType activityType: UIActivity.ActivityType?) -> Any? {
-        // LINE builds its card from the URL. A separate image changes the
-        // message into a photo share; retain that image for other destinations.
+        // LINE builds its card from the URL; a separate image would turn the
+        // message into a photo share. WeChat needs the image for video cards
+        // when the video has no previewMid.
         if activityType?.isLineShare == true {
             return nil
         }

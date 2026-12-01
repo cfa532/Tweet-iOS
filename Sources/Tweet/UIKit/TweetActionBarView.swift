@@ -631,25 +631,37 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
     /// Build share items with rich preview
     private func buildShareItems(for tweet: Tweet, hproseInstance: HproseInstance) async -> [Any] {
         let effectiveParentTweet = parentTweet ?? commentsVMParentTweet
-        // Every action-bar share uses dtweet.com. Dropdown menus opt into their
-        // own explicit styles through shareLinkStyleOverride (DEEPLINKING.md).
+        // Action-bar shares use dtweet.com. Dropdown menus keep the backend
+        // domain (t1.www33.shop) through shareLinkStyleOverride.
         let style = shareLinkStyleOverride ?? .deeplink
-        let shareText = Self.buildShareText(tweet: tweet, hproseInstance: hproseInstance, style: style, parentTweet: effectiveParentTweet)
-        let customItem = CustomShareItem(
-            shareText: shareText, tweet: tweet, previewImage: attachmentPreviewImage,
-            lineShareText: Self.buildShareText(tweet: tweet, hproseInstance: hproseInstance, style: .deeplink, parentTweet: effectiveParentTweet)
+        // Both entries send the URL only. The action bar requests dtweet's OG
+        // page; the menu requests t1's card path, which nginx proxies to the
+        // same OG page. Without card=1 WeChat gets the SPA loader and blanks.
+        let cardPreview: Bool
+        switch style {
+        case .deeplink, .webDomain:
+            cardPreview = true
+        default:
+            cardPreview = false
+        }
+        let shareText = Self.buildShareText(
+            tweet: tweet, hproseInstance: hproseInstance, style: style,
+            parentTweet: effectiveParentTweet, cardPreview: cardPreview, urlOnly: true
         )
-
-        var items: [Any] = [customItem]
-
-        // Add image as separate item — WeChat ignores LPLinkMetadata and needs
-        // a standalone image to show the correct preview in its share sheet.
+        // Share a native URL item, not a custom item source. WeChat handles
+        // this path like a browser share and does not ask for a placeholder
+        // item that can differ from the final URL.
+        var items: [Any] = []
+        if let url = URL(string: shareText) {
+            items.append(url)
+        } else {
+            items.append(shareText)
+        }
+        // The Worker can only use a video's previewMid. When the app generated
+        // a frame (especially for videos without a previewMid), share it too.
         if let previewImage = attachmentPreviewImage {
             items.append(CustomShareImage(image: previewImage))
-        } else if let appIcon = UIImage(named: "ic_splash_r") {
-            items.append(CustomShareImage(image: appIcon))
         }
-
         return items
     }
 
@@ -669,6 +681,9 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         isInDetailView: Bool = false
     ) async -> [Any] {
         let helper = TweetActionBarView(frame: .zero)
+        // Keep the two original domains: menu shares use the backend domain
+        // (currently t1.www33.shop); the action bar uses dtweet.com. t1 proxies
+        // card=1 paths to the same OG page.
         helper.shareLinkStyleOverride = .webDomain
         helper.isInDetailView = isInDetailView
 
@@ -696,7 +711,7 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
     ///                 (`hproseInstance.backendDomainToShare`).
     /// - `.providerIP` the author's provider-IP entry URL. No share action selects
     ///                 this today; kept as the DNS-free fallback format.
-    static func buildShareText(tweet: Tweet, hproseInstance: HproseInstance, style: TweetShareLinkStyle, parentTweet: Tweet? = nil) -> String {
+    static func buildShareText(tweet: Tweet, hproseInstance: HproseInstance, style: TweetShareLinkStyle, parentTweet: Tweet? = nil, cardPreview: Bool = false, urlOnly: Bool = false) -> String {
         var shareText = ""
 
         // Priority: title > content > attachment types
@@ -719,11 +734,20 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         // Add URL according to the requested link style
         let urlText: String
         let commentParams = parentTweet.map { "?fromComment=true&parentTweetId=\($0.mid)&parentAuthorId=\($0.authorId)" } ?? ""
+        // Ask the dtweet Worker for an explicit OG card page even when WeChat's
+        // user agent is not in its crawler whitelist. The timestamp keeps
+        // WeChat from reusing a card cached under an older title/summary.
+        let cardVersion = Int(Date().timeIntervalSince1970)
+        let appId = AppConfig.appId
+        let dtweetCardQuery = commentParams.isEmpty
+            ? "?card=1&v=\(cardVersion)&appId=\(appId)"
+            : "\(commentParams)&card=1&v=\(cardVersion)&appId=\(appId)"
+        let linkQuery = cardPreview ? dtweetCardQuery : commentParams
 
         switch style {
         case .deeplink:
             // Keep IDs in the HTTP path so link-preview crawlers can request this tweet.
-            urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
+            urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(linkQuery)"
         case .webDomain:
             // Domain delivered by the backend's check_upgrade
             var domain = hproseInstance.backendDomainToShare.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -733,11 +757,14 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
             if !domain.hasPrefix("http://") && !domain.hasPrefix("https://") {
                 domain = "http://" + domain
             }
-            // Only the dtweet Worker serves path-based preview pages. Other
-            // Leither hosts retain their existing external fragment route.
+            // dtweet serves path-based preview pages. The t1 browser host
+            // proxies card=1 paths to dtweet; normal links keep its fragment
+            // route. Other Leither hosts retain the fragment route.
             if let host = URL(string: domain)?.host?.lowercased(),
                ["dtweet.com", "www.dtweet.com", "dl.dtweet.com"].contains(host) {
-                urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
+                urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(linkQuery)"
+            } else if cardPreview {
+                urlText = "\(domain)/tweet/\(tweet.mid)/\(tweet.authorId)\(dtweetCardQuery)"
             } else {
                 urlText = "\(domain)/#tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
             }
@@ -750,6 +777,10 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
                 return ""
             }
             urlText = "\(baseUrlString)/entry?aid=\(AppConfig.appIdHash)&ver=last#/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
+        }
+
+        if urlOnly {
+            return urlText.trimmingCharacters(in: .whitespacesAndNewlines)
         }
 
         if !shareText.isEmpty {

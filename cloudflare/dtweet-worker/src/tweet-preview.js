@@ -7,22 +7,43 @@ const MIMEI_ID = /^[A-Za-z0-9_-]{27}$/;
 const GUEST_ID = "000000000000000000000000000";
 
 export async function tweetPreview(request, url, env, origin) {
-  const route = url.pathname.match(/^\/tweet\/([A-Za-z0-9_-]{27})\/([A-Za-z0-9_-]{27})(\/preview-image)?\/?$/);
+  const route = url.pathname.match(/^\/tweet\/([A-Za-z0-9_-]{27})\/([A-Za-z0-9_-]{27})(\/preview-image(?:\.(?:png|jpg|jpeg))?)?\/?$/);
   if (!route) return null;
-  const isImage = route[3] === "/preview-image";
+  const isImage = Boolean(route[3]);
+  // `?card=1` is used by the iOS share sheet for an explicit preview request.
+  // It bypasses the crawler whitelist so WeChat can read OG tags even when its
+  // user agent is not listed; human browsers are redirected by the page script.
+  const isCardRequest = !isImage && url.searchParams.get("card") === "1";
   // Image loaders need not use the page crawler's user agent. This endpoint
   // resolves only the public tweet's selected attachment, never an input URL.
   if (isImage ? !["GET", "HEAD"].includes(request.method)
-    : request.method !== "GET" || !PREVIEW_CRAWLER.test(request.headers.get("user-agent") || "")) {
+    : request.method !== "GET" || (!isCardRequest && !PREVIEW_CRAWLER.test(request.headers.get("user-agent") || ""))) {
     return null;
   }
 
   // One deadline covers discovery and all node reads, including losing races.
   const signal = AbortSignal.timeout(8000);
-  const appId = env.PREVIEW_APP_ID;
+  // Debug builds read a different backend app; the caller may pass its app ID.
+  // Fall back to the release app for old links.
+  const requestedAppId = url.searchParams.get("appId");
+  const appId = MIMEI_ID.test(requestedAppId || "") ? requestedAppId : env.PREVIEW_APP_ID;
   const [, tweetId, authorId] = route;
-  const browserURL = `${origin}/#tweet/${tweetId}/${authorId}${url.search}`;
-  const canonicalURL = `https://dtweet.com/tweet/${tweetId}/${authorId}${url.search}`;
+  // `card=1` is a preview-only switch; never let it leak into the app URL or
+  // the image endpoint.
+  const cleanSearch = new URLSearchParams(url.search);
+  cleanSearch.delete("card");
+  cleanSearch.delete("v");
+  cleanSearch.delete("appId");
+  const cleanQuery = cleanSearch.toString();
+  const querySuffix = cleanQuery ? `?${cleanQuery}` : "";
+  // Keep appId for the backend and v as an image-cache buster. WeChat may
+  // otherwise reuse an earlier failed image fetch for the same URL.
+  const imageSearch = new URLSearchParams(url.search);
+  imageSearch.delete("card");
+  const imageQuery = imageSearch.toString();
+  const imageQuerySuffix = imageQuery ? `?${imageQuery}` : "";
+  const browserURL = `${origin}/#tweet/${tweetId}/${authorId}${querySuffix}`;
+  const canonicalURL = `https://dtweet.com/tweet/${tweetId}/${authorId}${querySuffix}`;
   const headers = {
     "content-type": "text/html; charset=utf-8",
     "cache-control": "no-store",
@@ -51,8 +72,13 @@ export async function tweetPreview(request, url, env, origin) {
       if (!original.tweet.isPrivate) mediaSource = original;
     }
 
-    const title = excerpt(source.tweet.title || "", 100) || excerpt(source.tweet.content || "", 100) || "Tweet";
-    const description = excerpt(source.tweet.content || "", 240) || "View this tweet on Tweet.";
+    // A body-only post gets a fixed 23-character title, and the summary starts
+    // at the next character. No ellipsis and no dropped text: the two card
+    // lines read as one continuous body. A stored title is only a fallback.
+    const content = (source.tweet.content || "").replace(/\s+/g, " ").trim();
+    const cardText = splitCardText(content, 23);
+    const title = cardText.title || excerpt(source.tweet.title || "", 100) || "Tweet";
+    const description = excerpt(cardText.rest, 240) || "View this tweet on Tweet.";
     // The first file owns the card. Never scan later files for an image when
     // the first is a video without a poster, audio, or a document.
     const attachment = mediaSource.tweet.attachments?.[0];
@@ -63,6 +89,27 @@ export async function tweetPreview(request, url, env, origin) {
     if (mid) {
       if (!/^[A-Za-z0-9_-]+$/.test(mid || "")) throw new Error("Invalid image reference");
       if (isImage) {
+        // WeChat rejects the full-size PNG on some cards. The .jpg endpoint
+        // returns a 300x300 JPEG thumbnail, small enough for its card cache.
+        if (/\.jpe?g$/i.test(url.pathname)) {
+          const sourcePath = url.pathname.replace(/\.jpe?g$/i, ".png");
+          const source = `${url.origin}${sourcePath}${url.search}`;
+          const resized = await fetch(
+            `https://wsrv.nl/?url=${encodeURIComponent(source)}&w=300&h=300&fit=cover&output=jpg&q=80`,
+            { signal }
+          );
+          if (resized.ok) {
+            const body = await resized.arrayBuffer();
+            return new Response(request.method === "HEAD" ? null : body, {
+              headers: {
+                "content-type": "image/jpeg",
+                "content-length": String(body.byteLength),
+                "cache-control": "no-store",
+                "x-content-type-options": "nosniff",
+              },
+            });
+          }
+        }
         const upstream = await providerData(new URL(`${mediaSource.route}/${mid.length > 27 ? "ipfs" : "mm"}/${mid}`), signal, 8 * 1024 * 1024);
         const type = upstream.contentType.split(";")[0].trim().toLowerCase();
         // This response lives on our public domain; serve raster image bytes
@@ -79,13 +126,17 @@ export async function tweetPreview(request, url, env, origin) {
           },
         });
       }
-      imageURL = `https://dtweet.com/tweet/${tweetId}/${authorId}/preview-image${url.search}`;
+      imageURL = `https://dtweet.com/tweet/${tweetId}/${authorId}/preview-image.jpg${imageQuerySuffix}`;
     } else if (isImage) {
       return new Response("No preview image", { status: 404, headers });
     }
 
+    // Keep this landing page for card requests. WeChat also navigates this same
+    // URL when the card is tapped; an automatic redirect (JS or meta) makes its
+    // preview renderer miss the OG tags and produce a title-only card.
     return new Response(`<!doctype html>
-<html lang="en"><head><meta charset="utf-8">
+<html lang="zh-CN"><head><meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>${escapeHTML(title)}</title>
 <meta property="og:type" content="article">
 <meta property="og:site_name" content="Tweet">
@@ -93,8 +144,77 @@ export async function tweetPreview(request, url, env, origin) {
 <meta property="og:title" content="${escapeHTML(title)}">
 <meta property="og:description" content="${escapeHTML(description)}">
 <meta property="og:image" content="${escapeHTML(imageURL)}">
+<meta property="og:image:secure_url" content="${escapeHTML(imageURL)}">
+<meta name="twitter:image" content="${escapeHTML(imageURL)}">
 <meta name="twitter:card" content="summary_large_image">
-</head><body><a href="${escapeHTML(browserURL)}">Open tweet</a></body></html>`, { headers });
+<style>
+  :root { color-scheme: light dark; }
+  * { box-sizing: border-box; }
+  body {
+    margin: 0;
+    padding: max(28px, env(safe-area-inset-top)) 20px 48px;
+    background: Canvas;
+    color: CanvasText;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Hiragino Sans GB", sans-serif;
+    -webkit-text-size-adjust: 100%;
+  }
+  main { max-width: 680px; margin: 0 auto; }
+  h1 { margin: 0 0 14px; font-size: clamp(21px, 5.6vw, 28px); line-height: 1.35; letter-spacing: -0.01em; }
+  p { margin: 0 0 20px; font-size: clamp(16px, 4.4vw, 19px); line-height: 1.75; }
+  .actions { display: flex; flex-wrap: wrap; gap: 10px; }
+  .open, .share {
+    display: inline-block;
+    padding: 12px 20px;
+    border: 0;
+    border-radius: 10px;
+    font-family: inherit;
+    font-size: 17px;
+    font-weight: 600;
+    text-decoration: none;
+    cursor: pointer;
+  }
+  .open { background: #111; color: #fff; }
+  .share { background: #e5e7eb; color: #111; }
+  .hint { margin-top: 32px; color: #6b7280; font-size: 13px; line-height: 1.6; }
+  @media (prefers-color-scheme: dark) {
+    .open { background: #fff; color: #111; }
+    .share { background: #374151; color: #fff; }
+    .hint { color: #9ca3af; }
+  }
+</style>
+</head><body><main>
+<h1>${escapeHTML(title)}</h1>
+<p>${escapeHTML(description)}</p>
+<div class="actions">
+  <a class="open" href="${escapeHTML(canonicalURL)}" target="_blank" rel="noopener">打开推文</a>
+  <button class="share" id="share" type="button">分享</button>
+</div>
+<p class="hint">如果页面显示异常，请点右上角 ···，选择“在浏览器中打开”。</p>
+</main>
+<script>
+(function () {
+  var button = document.getElementById('share');
+  if (!button) return;
+  button.addEventListener('click', async function () {
+    var url = location.href;
+    if (navigator.share) {
+      try {
+        await navigator.share({ url: url });
+        return;
+      } catch (error) {
+        if (error && error.name === 'AbortError') return;
+      }
+    }
+    try {
+      await navigator.clipboard.writeText(url);
+      button.textContent = '链接已复制';
+    } catch (error) {
+      button.textContent = '请点右上角 ··· 分享';
+    }
+  });
+})();
+</script>
+</body></html>`, { headers });
   } catch (error) {
     console.error(isImage ? "Tweet preview image failed" : "Tweet preview failed", tweetId, String(error));
     // Report failure instead of caching an invented card for unavailable data.
@@ -243,6 +363,17 @@ function publicIPv4Origin(address) {
       (a === 198 && b >= 18 && b <= 19) || (a === 198 && b === 51 && c === 100) ||
       (a === 203 && b === 0 && c === 113)) return null;
   return `http://${a}.${b}.${c}.${d}:${port}`;
+}
+
+function splitCardText(value, titleLength = 23) {
+  const text = String(value || "").replace(/\s+/g, " ").trim();
+  const characters = Array.from(text);
+  if (characters.length === 0) return { title: "", rest: "" };
+
+  return {
+    title: characters.slice(0, titleLength).join("").trim(),
+    rest: characters.slice(titleLength).join("").trim(),
+  };
 }
 
 function excerpt(value, limit) {
