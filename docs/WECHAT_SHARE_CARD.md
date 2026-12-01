@@ -22,7 +22,7 @@ instead of repeating or dropping content.
 
 ```text
 iOS top-right menu
-  -> http://t1.www33.shop/tweet/{mid}/{authorId}?card=1&v=...&appId=...
+  -> https://t1.www33.shop/tweet/{mid}/{authorId}?card=1&v=...&appId=...
   -> nginx on av1 sees card=1
   -> proxies to https://dtweet.com/tweet/...?card=1&v=...&appId=...
   -> Worker returns Open Graph HTML
@@ -42,7 +42,7 @@ Both entry points keep their original domains:
 | Bottom-right share | `dtweet.com` | Worker serves the OG page directly |
 
 Normal `t1` links without `card=1` still redirect to the fragment route
-(`http://t1.www33.shop/#tweet/...`), so existing links are unchanged.
+(`https://t1.www33.shop/#tweet/...`), so existing links are unchanged.
 
 ## iOS Share Payload
 
@@ -234,31 +234,50 @@ endpoint keeps `appId` as well.
 
 ### 11. t1 fragment route
 
-`t1.www33.shop` served `/tweet/...` as a 302 to
+`t1.www33.shop` originally served `/tweet/...` as a 302 to
 `http://t1.www33.shop/#tweet/...`. The server never saw the tweet ID, so it
 could only emit a generic `Tweet` title. The fix is an nginx `card=1` branch
 that proxies to the dtweet Worker while normal paths keep the fragment
 redirect.
 
-The nginx change lives on av1, not in this repository. The pre-change file was
-backed up as:
+The nginx changes live on av1, not in this repository. Backups:
 
 ```text
-/etc/nginx/sites-enabled/leither-fireshare.before-t1-card-1796095848
+/etc/nginx/backups/leither-fireshare.before-t1-card-1796095848
+/etc/nginx/backups/leither-fireshare.before-https-<timestamp>
 ```
 
-Relevant block:
+HTTP and HTTPS have different jobs. HTTP must keep proxying `/getvar` and the
+other Leither API paths: the Worker uses `http://t1.www33.shop/getvar` for
+provider discovery, and an HTTP-to-HTTPS redirect there breaks preview
+generation with `Provider discovery: HTTP 301`.
 
 ```nginx
+# HTTP: browser links upgrade, API remains reachable for the Worker.
+location ~ ^/(tweet|author)(/.*)$ {
+    if ($arg_card = "1") {
+        return 301 https://$host$request_uri;
+    }
+    return 302 https://$host/#$1$2$is_args$args;
+}
+
+location / {
+    proxy_pass http://127.0.0.1:4801;
+    proxy_set_header Host $host;
+    proxy_set_header X-Forwarded-Proto $scheme;
+}
+
+# HTTPS: serve the card page directly; no downgrade back to HTTP.
 location ~ ^/(tweet|author)(/.*)$ {
     if ($arg_card = "1") {
         return 418;
     }
-    return 302 http://$host/#$1$2$is_args$args;
+    return 302 https://$host/#$1$2$is_args$args;
 }
 
 location @dtweet_card {
-    proxy_pass https://dtweet.com;
+    # Static IPv4 avoids nginx selecting an unreachable Cloudflare IPv6 edge.
+    proxy_pass https://104.21.46.208;
     proxy_http_version 1.1;
     proxy_set_header Host dtweet.com;
     proxy_set_header X-Forwarded-Proto https;
@@ -292,9 +311,12 @@ frame capture is attached as a separate image item as a fallback.
 
 ## Known Limitations
 
-- `t1.www33.shop` is still HTTP. WeChat may show its external-link security
-  warning or require an appeal. TLS alone is not sufficient; filing/reputation
-  also matter.
+- `t1.www33.shop` now serves cards over HTTPS and no longer downgrades to HTTP.
+  The HTTP-specific WeChat warning should be gone. A generic "无法确认该网页的
+  安全性" warning can still be a domain reputation/filing issue; appeal it in
+  WeChat if it remains.
+- The nginx card proxy uses a static Cloudflare IPv4 (`104.21.46.208`). Update
+  it if Cloudflare changes the `dtweet.com` A record.
 - WeChat does not allow a web page to open its share panel programmatically.
   The `分享` button uses the Web Share API and falls back to copying the URL.
 - `LPLinkMetadata` is disabled globally, so non-WeChat share targets may not

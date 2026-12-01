@@ -757,6 +757,12 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
             if !domain.hasPrefix("http://") && !domain.hasPrefix("https://") {
                 domain = "http://" + domain
             }
+            // t1 has a valid certificate and now serves the browser app over
+            // HTTPS. Upgrade its links so WeChat does not show the HTTP warning.
+            if let host = URL(string: domain)?.host?.lowercased(),
+               ["t1.www33.shop", "www33.shop", "www.www33.shop", "tweet.www33.shop"].contains(host) {
+                domain = "https://\(host)"
+            }
             // dtweet serves path-based preview pages. The t1 browser host
             // proxies card=1 paths to dtweet; normal links keep its fragment
             // route. Other Leither hosts retain the fragment route.
