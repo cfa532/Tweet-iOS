@@ -9351,7 +9351,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 hproseDebug("[checkAndUpdateDomain] Received domain: \(domain)")
                 lastLoggedUpgradeDomain = domain
             }
-            _domainToShare = "http://" + domain
+            // The backend's share domain is an HTTPS app-link host (dtweet
+            // Worker) that sends browsers on to the HTTP web app.
+            _domainToShare = "https://" + domain
         }
     }
     

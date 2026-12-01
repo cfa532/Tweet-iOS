@@ -11,7 +11,11 @@ compatibility_date = "2026-07-01"
 routes = [
   { pattern = "dtweet.com", custom_domain = true },
   { pattern = "www.dtweet.com", custom_domain = true },
-  { pattern = "dl.dtweet.com/*", zone_name = "dtweet.com" }
+  { pattern = "dl.dtweet.com/*", zone_name = "dtweet.com" },
+  # Backend share domain (TweetBackendApp upgradeDomain, read by clients via
+  # check_upgrade). Handled exactly like dtweet.com: app-link files, browser
+  # redirect to BROWSER_FALLBACK_ORIGIN. Its own zone (inoku.uk) in this account.
+  { pattern = "share.inoku.uk", custom_domain = true }
 ]
 
 [assets]

@@ -5,6 +5,7 @@
 	<key>com.apple.developer.associated-domains</key>
 	<array>
 		<string>applinks:dtweet.com</string>
+		<string>applinks:share.inoku.uk</string>
 	</array>
 </dict>
 </plist>

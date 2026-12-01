@@ -39,7 +39,7 @@ the same operation. Follow TweetWeb's
 | `www.dtweet.com` | Alias | Redirects permanently to `dtweet.com`. |
 | `dl.dtweet.com` | Public gateway alias | Served by the same Cloudflare Worker. Browser navigations redirect to `http://t1.www33.shop`; static assets, association files, and non-navigation origin requests keep their dedicated Worker branches. Kept only for compatibility; new shared links should not need it. |
 | `t1.fireshare.us`, `t1.w333w.site`, `t1.www33.shop`, other Leither domains | Web app hosts | `t1.www33.shop` is the current browser fallback target. These hosts keep normal Leither route discovery and must not be forced through dtweet gateway behavior. |
-| check_upgrade domain | Backend-controlled share domain | Used by some existing share paths and user settings. Independent of `dtweet.com`. |
+| check_upgrade domain | Backend-controlled share domain | Currently `share.inoku.uk`, served by the dtweet Worker exactly like `dtweet.com` (app-link domain; browsers redirected to the HTTP fallback). Clients share it over `https://` in dropdown and chat-attachment links. Independent of the browser fallback: moving the fallback host changes only the Worker. |
 | provider IP entry URL | Direct node fallback | `http://{providerIP}/entry?aid={appIdHash}&ver=last#/tweet/{mid}/{authorId}`. Works without DNS. |
 
 Use `dtweet.com` for share links that should behave like universal/app links.
@@ -299,7 +299,7 @@ JavaScript asset and the app will render an empty/error page.
 | Share action | URL format | Rationale |
 |---|---|---|
 | Tweet action-bar share buttons | `https://dtweet.com/tweet/{mid}/{authorId}` | App-link URL with browser fallback and server-readable IDs for preview cards, in feed, detail, comment, media, and fullscreen contexts. |
-| Dropdown menu to share, feed and detail view alike | `http://{check_upgrade domain}/#tweet/{mid}/{authorId}` | Retains the backend-controlled domain for other destinations. Selecting LINE uses the canonical HTTPS dtweet path URL above. When the domain is a dtweet gateway alias (or missing), all destinations use that canonical path URL. |
+| Dropdown menu to share, feed and detail view alike | `https://{check_upgrade domain}/#tweet/{mid}/{authorId}` (currently `share.inoku.uk`, an app-link domain served by the dtweet Worker) | Retains the backend-controlled domain for other destinations. Selecting LINE uses the canonical HTTPS dtweet path URL above. When the domain is a dtweet gateway alias (or missing), all destinations use that canonical path URL. |
 
 The provider-IP format —
 `http://{author public IPv4}/entry?aid={appIdHash}&ver=last#/tweet/{mid}/{authorId}`
