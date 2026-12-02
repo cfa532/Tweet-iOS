@@ -1,5 +1,39 @@
 import PhotosUI
 import SwiftUI
+import UniformTypeIdentifiers
+
+/// One attachment of the edit draft. Retained attachments live only here; new media
+/// stays in the picker selections, which this names by identity.
+private enum DraftAttachment: Hashable {
+    case retained(MimeiFileType)
+    case pickerItem(PhotosPickerItem)
+    case cameraImage(ObjectIdentifier)
+    case cameraVideo(URL)
+    case document(UUID)
+}
+
+/// Moves the dragged attachment to the position of the one it is dragged over.
+private struct DraftAttachmentDropDelegate: DropDelegate {
+    let target: DraftAttachment
+    @Binding var order: [DraftAttachment]
+    @Binding var dragged: DraftAttachment?
+
+    func dropEntered(info: DropInfo) {
+        guard let dragged, dragged != target,
+              let from = order.firstIndex(of: dragged),
+              let to = order.firstIndex(of: target) else { return }
+        withAnimation {
+            order.move(fromOffsets: IndexSet(integer: from), toOffset: to > from ? to + 1 : to)
+        }
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+
+    func performDrop(info: DropInfo) -> Bool {
+        dragged = nil
+        return true
+    }
+}
 
 /// Edits tweet text and attachments, keeping the draft open until the write is confirmed.
 struct AdminTweetContentEditSheet: View {
@@ -7,7 +41,9 @@ struct AdminTweetContentEditSheet: View {
     @EnvironmentObject private var hproseInstance: HproseInstance
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
-    @State private var retainedAttachments: [MimeiFileType]
+    /// Every attachment in publication order; the user can drag any one to any position.
+    @State private var order: [DraftAttachment]
+    @State private var draggedAttachment: DraftAttachment?
     @State private var selectedItems: [PhotosPickerItem] = []
     @State private var selectedImages: [UIImage] = []
     @State private var selectedVideos: [URL] = []
@@ -23,7 +59,19 @@ struct AdminTweetContentEditSheet: View {
     init(tweet: Tweet) {
         self.tweet = tweet
         _text = State(initialValue: tweet.content ?? "")
-        _retainedAttachments = State(initialValue: tweet.attachments ?? [])
+        _order = State(initialValue: (tweet.attachments ?? []).map(DraftAttachment.retained))
+    }
+
+    private var retainedAttachments: [MimeiFileType] {
+        order.compactMap { if case .retained(let media) = $0 { media } else { nil } }
+    }
+
+    /// New media in the pickers' own order; the draft order is kept in step with it.
+    private var selectedAttachments: [DraftAttachment] {
+        selectedItems.map(DraftAttachment.pickerItem)
+            + selectedImages.map { .cameraImage(ObjectIdentifier($0)) }
+            + selectedVideos.map(DraftAttachment.cameraVideo)
+            + selectedDocuments.map { .document($0.id) }
     }
 
     private var hasNewMedia: Bool {
@@ -121,33 +169,64 @@ struct AdminTweetContentEditSheet: View {
     }
 
     private var attachmentPreviews: some View {
-        VStack(spacing: 8) {
-            if !retainedAttachments.isEmpty {
-                LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
-                    ForEach(retainedAttachments) { attachment in
-                        MediaPreviewItem(attachment: attachment, baseUrl: mediaBaseUrl) {
-                            retainedAttachments.removeAll { $0.mid == attachment.mid }
-                        }
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+            ForEach(order, id: \.self) { entry in
+                attachmentTile(entry)
+                    .opacity(draggedAttachment == entry ? 0.5 : 1)
+                    .onDrag {
+                        draggedAttachment = entry
+                        return NSItemProvider(object: "attachment" as NSString)
                     }
-                }
+                    .onDrop(of: [.text], delegate: DraftAttachmentDropDelegate(
+                        target: entry, order: $order, dragged: $draggedAttachment))
             }
-            if hasNewMedia {
-                MediaPreviewGrid(
-                    selectedItems: selectedItems,
-                    selectedImages: selectedImages,
-                    selectedVideos: selectedVideos,
-                    onRemoveItem: { selectedItems.remove(at: $0) },
-                    onRemoveImage: { selectedImages.remove(at: $0) },
-                    onRemoveVideo: { selectedVideos.remove(at: $0) }
-                )
-            }
-            if !selectedDocuments.isEmpty {
-                DocumentPreviewGrid(documents: selectedDocuments) { selectedDocuments.remove(at: $0) }
-                    .frame(height: 120)
-            }
+        }
+        // A drop between tiles still ends the drag.
+        .onDrop(of: [.text], isTargeted: nil) { _ in
+            draggedAttachment = nil
+            return true
         }
         .padding(.horizontal)
         .padding(.bottom, 8)
+        // Picking adds new media at the end and deselecting drops it; the user's
+        // arrangement of everything else is kept.
+        .onChange(of: selectedAttachments) { _, selected in
+            order = order.filter { entry in
+                if case .retained = entry { return true }
+                return selected.contains(entry)
+            } + selected.filter { !order.contains($0) }
+        }
+    }
+
+    @ViewBuilder
+    private func attachmentTile(_ entry: DraftAttachment) -> some View {
+        switch entry {
+        case .retained(let media):
+            MediaPreviewItem(attachment: media, baseUrl: mediaBaseUrl) {
+                order.removeAll { $0 == entry }
+            }
+        case .pickerItem(let item):
+            MediaPreviewItem(item: item) {
+                if let itemId = item.itemIdentifier { ThumbnailView.clearCacheForItem(itemId) }
+                selectedItems.removeAll { $0 == item }
+            }
+        case .cameraImage(let id):
+            if let image = selectedImages.first(where: { ObjectIdentifier($0) == id }) {
+                MediaPreviewItem(image: image) {
+                    selectedImages.removeAll { ObjectIdentifier($0) == id }
+                }
+            }
+        case .cameraVideo(let url):
+            MediaPreviewItem(videoURL: url) {
+                selectedVideos.removeAll { $0 == url }
+            }
+        case .document(let id):
+            if let document = selectedDocuments.first(where: { $0.id == id }) {
+                MediaPreviewItem(document: document) {
+                    selectedDocuments.removeAll { $0.id == id }
+                }
+            }
+        }
     }
 
     private var attachmentToolbar: some View {
@@ -185,12 +264,31 @@ struct AdminTweetContentEditSheet: View {
         Task {
             defer { saving = false }
             do {
-                let itemData = try await MediaUploadHelper.prepareItemData(
-                    selectedItems: selectedItems,
-                    selectedImages: selectedImages,
-                    selectedVideos: selectedVideos,
-                    selectedDocuments: selectedDocuments
-                )
+                // Prepare new media in the arranged order, naming every attachment so
+                // the edit publishes them in that order.
+                var itemData: [MediaUploadHelper.ItemData] = []
+                var attachmentOrder: [String] = []
+                for entry in order {
+                    let prepared: MediaUploadHelper.ItemData?
+                    switch entry {
+                    case .retained(let media):
+                        attachmentOrder.append(media.mid)
+                        continue
+                    case .pickerItem(let item):
+                        prepared = try await MediaUploadHelper.itemData(for: item)
+                    case .cameraImage(let id):
+                        prepared = selectedImages.first { ObjectIdentifier($0) == id }
+                            .flatMap(MediaUploadHelper.itemData(forCameraImage:))
+                    case .cameraVideo(let url):
+                        prepared = try MediaUploadHelper.itemData(forCameraVideo: url)
+                    case .document(let id):
+                        prepared = selectedDocuments.first { $0.id == id }.map { MediaUploadHelper.itemData(for: $0) }
+                    }
+                    if let prepared {
+                        itemData.append(prepared)
+                        attachmentOrder.append(prepared.identifier)
+                    }
+                }
                 var record = TweetRecord(tweet: tweet)
                 record.content = text
                 let uploads = hproseInstance.uploadManager
@@ -207,6 +305,7 @@ struct AdminTweetContentEditSheet: View {
                         record,
                         retainedAttachments: retainedAttachments.map(MediaRecord.init(media:)),
                         itemData: itemData,
+                        attachmentOrder: attachmentOrder,
                         id: id
                     )
                     pendingAttachmentEditID = nil

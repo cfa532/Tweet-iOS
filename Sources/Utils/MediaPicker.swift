@@ -277,6 +277,7 @@ struct MediaPreviewItem: View {
     let videoURL: URL?
     let item: PhotosPickerItem?
     let attachment: (media: MimeiFileType, baseUrl: URL)?
+    let document: DocumentFile?
     let onRemove: () -> Void
 
     init(image: UIImage, onRemove: @escaping () -> Void) {
@@ -284,6 +285,7 @@ struct MediaPreviewItem: View {
         self.videoURL = nil
         self.item = nil
         self.attachment = nil
+        self.document = nil
         self.onRemove = onRemove
     }
 
@@ -292,6 +294,7 @@ struct MediaPreviewItem: View {
         self.videoURL = videoURL
         self.item = nil
         self.attachment = nil
+        self.document = nil
         self.onRemove = onRemove
     }
 
@@ -300,6 +303,7 @@ struct MediaPreviewItem: View {
         self.videoURL = nil
         self.item = item
         self.attachment = nil
+        self.document = nil
         self.onRemove = onRemove
     }
 
@@ -309,6 +313,17 @@ struct MediaPreviewItem: View {
         self.videoURL = nil
         self.item = nil
         self.attachment = (attachment, baseUrl)
+        self.document = nil
+        self.onRemove = onRemove
+    }
+
+    /// A picked document, shown in the tweet edit sheet's single attachment grid.
+    init(document: DocumentFile, onRemove: @escaping () -> Void) {
+        self.image = nil
+        self.videoURL = nil
+        self.item = nil
+        self.attachment = nil
+        self.document = document
         self.onRemove = onRemove
     }
 
@@ -333,6 +348,10 @@ struct MediaPreviewItem: View {
                 PublishedAttachmentThumbnail(attachment: attachment.media, baseUrl: attachment.baseUrl)
                     .frame(width: 60, height: 60)
                     .cornerRadius(8)
+            } else if let document = document {
+                AttachmentLabelThumbnail(symbolName: "doc.fill", fileName: document.fileName)
+                    .frame(width: 60, height: 60)
+                    .cornerRadius(8)
             }
         }
         .frame(width: 60, height: 60)
@@ -355,11 +374,14 @@ struct MediaPreviewItem: View {
     }
 }
 
-/// Images load through the shared cache; other media shows its kind and file name.
+/// Images and video posters come from the caches the feed fills; other media shows
+/// its kind and file name.
 private struct PublishedAttachmentThumbnail: View {
     let attachment: MimeiFileType
     let baseUrl: URL
     @State private var image: UIImage?
+
+    private var isVideo: Bool { attachment.type == .video || attachment.type == .hls_video }
 
     private var symbolName: String {
         switch attachment.type {
@@ -377,153 +399,188 @@ private struct PublishedAttachmentThumbnail: View {
                 Image(uiImage: image)
                     .resizable()
                     .aspectRatio(contentMode: .fill)
-            } else {
-                VStack(spacing: 2) {
-                    Image(systemName: symbolName)
-                        .foregroundColor(.gray)
-                        .font(.system(size: 16))
-                    if let fileName = attachment.fileName, attachment.type != .image {
-                        Text(fileName)
-                            .font(.system(size: 9))
-                            .foregroundColor(.secondary)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                            .padding(.horizontal, 2)
-                    }
+                if isVideo {
+                    Image(systemName: "play.circle.fill")
+                        .font(.system(size: 20))
+                        .foregroundStyle(.white, .black.opacity(0.5))
                 }
+            } else {
+                AttachmentLabelThumbnail(
+                    symbolName: symbolName,
+                    fileName: attachment.type == .image ? nil : attachment.fileName
+                )
             }
         }
         .clipped()
         .task(id: attachment.mid) {
-            guard attachment.type == .image, let url = attachment.getUrl(baseUrl) else { return }
-            image = await ImageCacheManager.shared.loadAndCacheImage(from: url, for: attachment)
+            guard let url = attachment.getUrl(baseUrl) else { return }
+            if attachment.type == .image {
+                image = await ImageCacheManager.shared.loadAndCacheImage(from: url, for: attachment)
+            } else if isVideo {
+                // The feed's poster for this video; if none is cached yet, request
+                // one and pick it up from the notification below.
+                image = SharedAssetCache.shared.cachedThumbnail(for: attachment.mid)
+                if image == nil {
+                    SharedAssetCache.shared.preloadPoster(for: url, mediaID: attachment.mid, mediaType: attachment.type)
+                }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .videoThumbnailCached)) { notification in
+            guard isVideo, notification.userInfo?["mediaID"] as? String == attachment.mid else { return }
+            image = SharedAssetCache.shared.cachedThumbnail(for: attachment.mid)
+        }
+    }
+}
+
+/// A symbol and file name, for attachments without a picture.
+private struct AttachmentLabelThumbnail: View {
+    let symbolName: String
+    let fileName: String?
+
+    var body: some View {
+        ZStack {
+            Color.gray.opacity(0.2)
+            VStack(spacing: 2) {
+                Image(systemName: symbolName)
+                    .foregroundColor(.gray)
+                    .font(.system(size: 16))
+                if let fileName {
+                    Text(fileName)
+                        .font(.system(size: 9))
+                        .foregroundColor(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                        .padding(.horizontal, 2)
+                }
+            }
         }
     }
 }
 
 @available(iOS 16.0, *)
 struct MediaUploadHelper {
+    typealias ItemData = HproseInstance.PendingTweetUpload.ItemData
+
+    /// Prepares every selection, grouped by source. The per-attachment helpers below
+    /// let the tweet edit sheet prepare attachments in the order the user arranged.
     static func prepareItemData(
         selectedItems: [PhotosPickerItem],
         selectedImages: [UIImage],
         selectedVideos: [URL] = [],
         selectedDocuments: [DocumentFile] = []
-    ) async throws -> [HproseInstance.PendingTweetUpload.ItemData] {
-        var itemData: [HproseInstance.PendingTweetUpload.ItemData] = []
-        
-        // Process PhotosPicker items (videos and images)
+    ) async throws -> [ItemData] {
+        var prepared: [ItemData] = []
         for item in selectedItems {
-            do {
-                if var data = try await item.loadTransferable(type: Data.self) {
-                    print("DEBUG: Successfully loaded media data: \(data.count) bytes")
-
-                    // Get the type identifier and determine file extension
-                    var typeIdentifier = item.supportedContentTypes.first?.identifier ?? "public.image"
-
-                    // HEIC/HEIF, the iPhone photo format, cannot be shown by Chrome,
-                    // Edge or Firefox. Post it as JPEG at 80%, as camera shots below
-                    // are, and as TweetWeb and Android post it.
-                    if let type = UTType(typeIdentifier), type.conforms(to: .heic) || type.conforms(to: .heif) {
-                        let heic = data
-                        guard let jpeg = await Task.detached(operation: {
-                            UIImage(data: heic)?.jpegData(compressionQuality: 0.8)
-                        }).value else {
-                            throw NSError(domain: "MediaUpload", code: -1, userInfo: [
-                                NSLocalizedDescriptionKey: NSLocalizedString(
-                                    "Could not convert this photo to JPEG.",
-                                    comment: "HEIC photo could not be re-encoded for upload"
-                                )
-                            ])
-                        }
-                        print("📎 [MediaUpload] HEIC \(data.count) bytes -> JPEG \(jpeg.count) bytes")
-                        data = jpeg
-                        typeIdentifier = UTType.jpeg.identifier
-                    }
-                    let fileExtension = getFileExtension(for: typeIdentifier)
-                    print("📎 [MediaUpload] Prepared picker item: typeIdentifier=\(typeIdentifier), extension=\(fileExtension), size=\(data.count) bytes")
-                    
-                    
-                    // Create a unique filename with timestamp
-                    let timestamp = Int(Date().timeIntervalSince1970)
-                    let filename = "\(timestamp)_\(UUID().uuidString).\(fileExtension)"
-                    
-                    itemData.append(HproseInstance.PendingTweetUpload.ItemData(
-                        identifier: item.itemIdentifier ?? UUID().uuidString,
-                        typeIdentifier: typeIdentifier,
-                        data: data,
-                        fileName: filename,
-                        noResample: false
-                    ))
-                }
-            } catch {
-                print("DEBUG: Error loading media data: \(error)")
-                throw error
-            }
+            if let data = try await itemData(for: item) { prepared.append(data) }
         }
-        
-        // Process camera images
-        for image in selectedImages {
-            // Validate image dimensions before processing
-            let imageSize = image.size
-            guard imageSize.width.isFinite, imageSize.height.isFinite,
-                  imageSize.width > 0, imageSize.height > 0,
-                  imageSize.width < 50000, imageSize.height < 50000 else {
-                print("DEBUG: Skipping invalid camera image with dimensions: \(imageSize)")
-                continue
-            }
-            
-            if let imageData = image.jpegData(compressionQuality: 0.8) {
-                let timestamp = Int(Date().timeIntervalSince1970)
-                let filename = "\(timestamp)_\(UUID().uuidString).jpg"
-                
-                itemData.append(HproseInstance.PendingTweetUpload.ItemData(
-                    identifier: UUID().uuidString,
-                    typeIdentifier: "image/jpeg",
-                    data: imageData,
-                    fileName: filename,
-                    noResample: false
-                ))
-            }
-        }
-        
-        // Process camera videos
+        prepared += selectedImages.compactMap { itemData(forCameraImage: $0) }
         for videoURL in selectedVideos {
-            do {
-                let videoData = try Data(contentsOf: videoURL)
-                let timestamp = Int(Date().timeIntervalSince1970)
-                let filename = "\(timestamp)_\(UUID().uuidString).mov"
-                print("📎 [MediaUpload] Prepared camera video: typeIdentifier=video/quicktime, extension=mov, size=\(videoData.count) bytes")
-                
-                itemData.append(HproseInstance.PendingTweetUpload.ItemData(
-                    identifier: UUID().uuidString,
-                    typeIdentifier: "video/quicktime",
-                    data: videoData,
-                    fileName: filename,
-                    noResample: false
-                ))
-            } catch {
-                print("Error reading camera video data: \(error)")
-                throw error
+            prepared.append(try itemData(forCameraVideo: videoURL))
+        }
+        prepared += selectedDocuments.map { itemData(for: $0) }
+        return prepared
+    }
+
+    /// A PhotosPicker image or video; nil when the picker hands back no data.
+    static func itemData(for item: PhotosPickerItem) async throws -> ItemData? {
+        do {
+            guard var data = try await item.loadTransferable(type: Data.self) else { return nil }
+            print("DEBUG: Successfully loaded media data: \(data.count) bytes")
+
+            // Get the type identifier and determine file extension
+            var typeIdentifier = item.supportedContentTypes.first?.identifier ?? "public.image"
+
+            // HEIC/HEIF, the iPhone photo format, cannot be shown by Chrome,
+            // Edge or Firefox. Post it as JPEG at 80%, as camera shots below
+            // are, and as TweetWeb and Android post it.
+            if let type = UTType(typeIdentifier), type.conforms(to: .heic) || type.conforms(to: .heif) {
+                let heic = data
+                guard let jpeg = await Task.detached(operation: {
+                    UIImage(data: heic)?.jpegData(compressionQuality: 0.8)
+                }).value else {
+                    throw NSError(domain: "MediaUpload", code: -1, userInfo: [
+                        NSLocalizedDescriptionKey: NSLocalizedString(
+                            "Could not convert this photo to JPEG.",
+                            comment: "HEIC photo could not be re-encoded for upload"
+                        )
+                    ])
+                }
+                print("📎 [MediaUpload] HEIC \(data.count) bytes -> JPEG \(jpeg.count) bytes")
+                data = jpeg
+                typeIdentifier = UTType.jpeg.identifier
             }
-        }
-        
-        // Process document files (PDF, Word, Excel, etc.)
-        for document in selectedDocuments {
-            print("DEBUG: Processing document: \(document.fileName), size: \(document.fileSize) bytes")
-            
-            // Determine type identifier based on media type
-            let typeIdentifier = getTypeIdentifier(for: document.mediaType)
-            
-            itemData.append(HproseInstance.PendingTweetUpload.ItemData(
-                identifier: document.id.uuidString,
+            let fileExtension = getFileExtension(for: typeIdentifier)
+            print("📎 [MediaUpload] Prepared picker item: typeIdentifier=\(typeIdentifier), extension=\(fileExtension), size=\(data.count) bytes")
+
+            // Create a unique filename with timestamp
+            let timestamp = Int(Date().timeIntervalSince1970)
+            let filename = "\(timestamp)_\(UUID().uuidString).\(fileExtension)"
+
+            return ItemData(
+                identifier: item.itemIdentifier ?? UUID().uuidString,
                 typeIdentifier: typeIdentifier,
-                data: document.data,
-                fileName: document.fileName,
-                noResample: true  // Don't resample document files
-            ))
+                data: data,
+                fileName: filename,
+                noResample: false
+            )
+        } catch {
+            print("DEBUG: Error loading media data: \(error)")
+            throw error
         }
-        
-        return itemData
+    }
+
+    /// A camera photo; nil when its dimensions are invalid or it cannot be encoded.
+    static func itemData(forCameraImage image: UIImage) -> ItemData? {
+        // Validate image dimensions before processing
+        let imageSize = image.size
+        guard imageSize.width.isFinite, imageSize.height.isFinite,
+              imageSize.width > 0, imageSize.height > 0,
+              imageSize.width < 50000, imageSize.height < 50000 else {
+            print("DEBUG: Skipping invalid camera image with dimensions: \(imageSize)")
+            return nil
+        }
+        guard let imageData = image.jpegData(compressionQuality: 0.8) else { return nil }
+        let timestamp = Int(Date().timeIntervalSince1970)
+        let filename = "\(timestamp)_\(UUID().uuidString).jpg"
+        return ItemData(
+            identifier: UUID().uuidString,
+            typeIdentifier: "image/jpeg",
+            data: imageData,
+            fileName: filename,
+            noResample: false
+        )
+    }
+
+    /// A camera video.
+    static func itemData(forCameraVideo videoURL: URL) throws -> ItemData {
+        do {
+            let videoData = try Data(contentsOf: videoURL)
+            let timestamp = Int(Date().timeIntervalSince1970)
+            let filename = "\(timestamp)_\(UUID().uuidString).mov"
+            print("📎 [MediaUpload] Prepared camera video: typeIdentifier=video/quicktime, extension=mov, size=\(videoData.count) bytes")
+            return ItemData(
+                identifier: UUID().uuidString,
+                typeIdentifier: "video/quicktime",
+                data: videoData,
+                fileName: filename,
+                noResample: false
+            )
+        } catch {
+            print("Error reading camera video data: \(error)")
+            throw error
+        }
+    }
+
+    /// A document file (PDF, Word, Excel, etc.).
+    static func itemData(for document: DocumentFile) -> ItemData {
+        print("DEBUG: Processing document: \(document.fileName), size: \(document.fileSize) bytes")
+        return ItemData(
+            identifier: document.id.uuidString,
+            typeIdentifier: getTypeIdentifier(for: document.mediaType),
+            data: document.data,
+            fileName: document.fileName,
+            noResample: true  // Don't resample document files
+        )
     }
     
     private static func getTypeIdentifier(for mediaType: MediaType) -> String {

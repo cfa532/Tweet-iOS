@@ -110,10 +110,14 @@ final class TweetUploadManager {
     }
 
     /// Uploads new media and waits for the server to acknowledge the edit.
+    /// `attachmentOrder` names every attachment in publication order: a retained
+    /// attachment by its mid, a new one by its item identifier.
     func submitTweetEdit(_ record: TweetRecord, retainedAttachments: [MediaRecord],
-                         itemData: [PendingTweetUpload.ItemData], id: UUID) async throws {
+                         itemData: [PendingTweetUpload.ItemData], attachmentOrder: [String],
+                         id: UUID) async throws {
         var pending = PendingTweetUpload(record: record, itemData: itemData, id: id)
         pending.retainedAttachments = retainedAttachments
+        pending.attachmentOrder = attachmentOrder
         try await UploadProgressManager.shared.enqueueUploadAndWait(pending: pending)
     }
 
@@ -252,7 +256,21 @@ final class TweetUploadManager {
                                previewMid: item.previewMid)
         }
         guard uploaded.count == pending.itemData.count else { throw uploadError("Failed to upload attachment") }
-        let attachments = (pending.retainedAttachments ?? []) + uploaded
+        let attachments: [MediaRecord]
+        if let retained = pending.retainedAttachments {
+            // An edit publishes in the order its editor arranged. An edit saved by an
+            // earlier version has no order and keeps that version's: retained first.
+            let order = pending.attachmentOrder
+                ?? retained.map(\.mid) + pending.itemData.map(\.identifier)
+            var byKey = Dictionary(retained.map { ($0.mid, $0) }, uniquingKeysWith: { first, _ in first })
+            for (item, record) in zip(pending.itemData, uploaded) { byKey[item.identifier] = record }
+            attachments = try order.map { key in
+                guard let record = byKey[key] else { throw uploadError("Failed to upload attachment") }
+                return record
+            }
+        } else {
+            attachments = uploaded
+        }
         pending.record.attachments = attachments
         // A persisted marker prevents an interrupted non-idempotent publication
         // from being silently resubmitted on the next launch.
@@ -553,8 +571,11 @@ extension TweetUploadManager {
         var publicationAttempted: Bool
         var usesLegacyFile: Bool?
         /// Non-nil marks an edit of the existing tweet `record.mid`: the attachments it
-        /// keeps, published ahead of any new media in `itemData`.
+        /// keeps alongside the new media in `itemData`.
         var retainedAttachments: [MediaRecord]?
+        /// An edit's publication order: retained attachments by mid, new media by
+        /// `ItemData.identifier`.
+        var attachmentOrder: [String]?
 
         @MainActor var tweet: Tweet { record.makeTweet() }
         var type: String {
