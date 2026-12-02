@@ -159,7 +159,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         case "delete_tweet", "admin_mutate_tweet",
              "toggle_following", "toggle_bookmark", "block_user", "remove_blacklisted_relationship",
              "set_user_avatar", "delete_account", "message_outgoing", "message_fetch",
-             "message_conversations", "message_history", "message_delete", "share_file":
+             "message_conversations", "message_history", "message_delete":
             return params["userid"] as? String
         case "add_tweet":
             return field("authorId", inJSON: "tweet")
@@ -9541,8 +9541,7 @@ extension HproseInstance {
              "toggle_tweet_privacy", "retweet_added", "retweet_removed", "block_user",
              "remove_blacklisted_relationship", "set_author_core_data", "set_user_avatar", "delete_account",
              "message_outgoing", "message_fetch", "message_conversations", "message_history",
-             "message_delete", "share_file",
-             "resync_user", "sync_user", "refresh_tweet", "update_following_tweets":
+             "message_delete", "resync_user", "sync_user", "refresh_tweet", "update_following_tweets":
             // Includes explicit recovery: it must stay on the requested access
             // node and must not silently turn into an ordinary root read.
             isRead = false

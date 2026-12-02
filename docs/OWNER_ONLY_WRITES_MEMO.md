@@ -93,7 +93,7 @@ the account: `add_tweet`, `update_tweet`, `delete_tweet`,
 `toggle_tweet_privacy`, `toggle_pinned_tweet`, `toggle_following`,
 `block_user`, `remove_blacklisted_relationship`, `set_author_core_data`
 (including the migration path), `set_user_avatar`, `delete_account`,
-`message_outgoing`, `message_fetch`, `share_file`, `pin_ipfs`, `upload_file`.
+`message_outgoing`, `message_fetch`, `pin_ipfs`, `upload_file`.
 
 - An unknown or expired session is refused with `Session invalid`; the app
   signs in again and repeats the request once.
