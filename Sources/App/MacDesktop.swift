@@ -217,7 +217,7 @@ struct MacAppCommands: Commands {
                 .keyboardShortcut(.pageDown, modifiers: [])
                 .disabled(actions == nil)
             Divider()
-            Button("Toggle Sidebar Labels") { actions?.toggleSidebar() }
+            Button("Toggle Sidebar") { actions?.toggleSidebar() }
                 .keyboardShortcut("s", modifiers: [.command, .option])
         }
     }
@@ -359,7 +359,7 @@ struct MacWindowToolbar: UIViewRepresentable {
             let symbol: String
             let action: Selector
             switch id {
-            case sidebarID: (label, symbol, action) = ("Toggle Sidebar Labels", "sidebar.left", #selector(toggleSidebar))
+            case sidebarID: (label, symbol, action) = ("Toggle Sidebar", "sidebar.left", #selector(toggleSidebar))
             case backID: (label, symbol, action) = ("Back", "chevron.left", #selector(goBack))
             case refreshID: (label, symbol, action) = ("Refresh", "arrow.clockwise", #selector(refreshContent))
             case searchID: (label, symbol, action) = ("Search", "magnifyingglass", #selector(search))

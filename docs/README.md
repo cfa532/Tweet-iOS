@@ -84,13 +84,13 @@ For distribution, select a signing team and archive for Mac Catalyst, then use
 Xcode's normal Mac distribution flow. Signing and notarization are separate from
 the unsigned build above.
 
-The Mac destination uses Apple's Mac interface idiom, an icon-only sidebar by
-default, a bounded reading column, and a native title-bar toolbar. Home, Chats,
-Search, and Profile icons have hover labels. Toggle Sidebar Labels in the toolbar
-or Navigate menu expands the rail into the resizable labeled sidebar. Composing and Settings use
+The Mac destination uses Apple's Mac interface idiom, a resizable labeled sidebar
+shown by default, a bounded reading column, and a native title-bar toolbar.
+Toggle Sidebar in the toolbar or Navigate menu hides or shows the sidebar.
+Composing and Settings use
 sized desktop sheets. The Navigate menu exposes Home (Command-1), Chats
 (Command-2), Search (Command-F), Profile (Command-4), Back (Command-[), Refresh
-(Command-R), and Toggle Sidebar Labels (Command-Option-S). New Tweet is Command-N
+(Command-R), and Toggle Sidebar (Command-Option-S). New Tweet is Command-N
 and Settings is Command-comma. Page Up and Page Down scroll the visible content
 pane by a viewport with a small overlap. Mouse-wheel and trackpad scrolling use
 the native scroll views.

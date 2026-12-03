@@ -20,7 +20,7 @@ struct ContentView: View {
     #if targetEnvironment(macCatalyst)
     @StateObject private var desktopActions = MacWindowActions()
     @State private var profileNavigationPath = NavigationPath()
-    @State private var isSidebarCompact = true
+    @State private var sidebarVisibility: NavigationSplitViewVisibility = .all
     @State private var showDesktopSettings = false
     #endif
     @State private var showComposeSheet = false
@@ -490,139 +490,71 @@ struct ContentView: View {
         desktopActions.profile = { navigateDesktop(to: 4) }
         desktopActions.compose = presentComposer
         desktopActions.settings = { showDesktopSettings = true }
-        desktopActions.toggleSidebar = { isSidebarCompact.toggle() }
+        desktopActions.toggleSidebar = {
+            sidebarVisibility = sidebarVisibility == .detailOnly ? .all : .detailOnly
+        }
         desktopActions.pageUp = { [weak desktopActions] in desktopActions?.scrollPage(-1) }
         desktopActions.pageDown = { [weak desktopActions] in desktopActions?.scrollPage(1) }
     }
 
     private var desktopLayout: some View {
-        HStack(spacing: 0) {
-            if isSidebarCompact {
-                desktopIconSidebar
-                    .frame(width: 64)
-                Divider()
-            }
-            NavigationSplitView(columnVisibility: Binding(
-                get: { isSidebarCompact ? .detailOnly : .all },
-                set: { isSidebarCompact = $0 == .detailOnly }
-            )) {
-                VStack(spacing: 0) {
-                    List(selection: Binding<Int?>(get: { selectedTab }, set: { value in
-                        if let value { navigateDesktop(to: value) }
-                    })) {
-                        Section("Tweetd") {
-                            Label("Home", systemImage: "house").tag(0)
-                            Label("Chats", systemImage: "bubble.left.and.bubble.right")
-                                .badge(chatSessionManager.unreadMessageCount).tag(1)
-                            Label("Search", systemImage: "magnifyingglass").tag(3)
-                            Label("Profile", systemImage: "person.crop.circle").tag(4)
-                        }
+        NavigationSplitView(columnVisibility: $sidebarVisibility) {
+            VStack(spacing: 0) {
+                List(selection: Binding<Int?>(get: { selectedTab }, set: { value in
+                    if let value { navigateDesktop(to: value) }
+                })) {
+                    Section("Tweetd") {
+                        Label("Home", systemImage: "house").tag(0)
+                        Label("Chats", systemImage: "bubble.left.and.bubble.right")
+                            .badge(chatSessionManager.unreadMessageCount).tag(1)
+                        Label("Search", systemImage: "magnifyingglass").tag(3)
+                        Label("Profile", systemImage: "person.crop.circle").tag(4)
                     }
-                    .listStyle(.sidebar)
-                    VStack(spacing: 16) {
-                        Button(action: presentComposer) {
-                            Label("New Tweet", systemImage: "square.and.pencil")
-                                .frame(maxWidth: .infinity)
-                        }
-                        .appButtonStyle(.borderedProminent)
-                        .controlSize(.large)
-                        Divider()
-                        HStack(spacing: 10) {
-                            Button { navigateDesktop(to: 4) } label: {
-                                HStack(spacing: 10) {
-                                    Avatar(user: hproseInstance.appUser, size: 32)
-                                    VStack(alignment: .leading, spacing: 2) {
-                                        Text(hproseInstance.appUser.isGuest ? "Login" : (hproseInstance.appUser.name ?? "Profile"))
-                                            .font(.subheadline.weight(.semibold)).lineLimit(1)
-                                        if let username = hproseInstance.appUser.username {
-                                            Text("@" + username).font(.caption).foregroundStyle(.secondary).lineLimit(1)
-                                        }
+                }
+                .listStyle(.sidebar)
+                VStack(spacing: 16) {
+                    Button(action: presentComposer) {
+                        Label("New Tweet", systemImage: "square.and.pencil")
+                            .frame(maxWidth: .infinity)
+                    }
+                    .appButtonStyle(.borderedProminent)
+                    .controlSize(.large)
+                    Divider()
+                    HStack(spacing: 10) {
+                        Button { navigateDesktop(to: 4) } label: {
+                            HStack(spacing: 10) {
+                                Avatar(user: hproseInstance.appUser, size: 32)
+                                VStack(alignment: .leading, spacing: 2) {
+                                    Text(hproseInstance.appUser.isGuest ? "Login" : (hproseInstance.appUser.name ?? "Profile"))
+                                        .font(.subheadline.weight(.semibold)).lineLimit(1)
+                                    if let username = hproseInstance.appUser.username {
+                                        Text("@" + username).font(.caption).foregroundStyle(.secondary).lineLimit(1)
                                     }
                                 }
                             }
-                            .buttonStyle(.plain)
-                            Spacer(minLength: 0)
-                            Button { showDesktopSettings = true } label: {
-                                Image(systemName: "gearshape")
-                            }
-                            .buttonStyle(.borderless)
-                            .help("Settings")
-                            .accessibilityLabel("Settings")
                         }
-                    }
-                    .padding(16)
-                }
-                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
-                .toolbar(.hidden, for: .navigationBar)
-            } detail: {
-                primaryContent
-                    .frame(maxWidth: 780)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    .background(Color(uiColor: .secondarySystemBackground))
-                    .background(MacToolbarAttachment(actions: desktopActions))
-            }
-            .navigationSplitViewStyle(.balanced)
-        }
-    }
-
-    private var desktopIconSidebar: some View {
-        VStack(spacing: 8) {
-            Image("tweet_icon")
-                .resizable().scaledToFit()
-                .frame(width: 28, height: 28)
-                .clipShape(Circle())
-                .padding(.vertical, 12)
-            desktopSidebarIcon("Home", symbol: "house", tab: 0)
-            desktopSidebarIcon("Chats", symbol: "bubble.left.and.bubble.right", tab: 1)
-                .overlay(alignment: .topTrailing) {
-                    BadgeView(count: chatSessionManager.unreadMessageCount)
-                        .allowsHitTesting(false)
-                }
-            desktopSidebarIcon("Search", symbol: "magnifyingglass", tab: 3)
-            desktopSidebarIcon("Profile", symbol: "person.crop.circle", tab: 4)
-            Spacer(minLength: 16)
-            Button(action: presentComposer) {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 18))
-                    .frame(width: 28, height: 30)
-            }
-            .appButtonStyle(.borderedProminent)
-            .help("New Tweet")
-            .accessibilityLabel("New Tweet")
-            Divider().padding(.horizontal, 12).padding(.vertical, 8)
-            Button { navigateDesktop(to: 4) } label: {
-                Avatar(user: hproseInstance.appUser, size: 32)
-            }
-            .buttonStyle(.plain)
-            .help(hproseInstance.appUser.isGuest ? "Login" : (hproseInstance.appUser.name ?? "Profile"))
-            .accessibilityLabel(hproseInstance.appUser.isGuest ? "Login" : "Profile")
-            Button { showDesktopSettings = true } label: {
-                Image(systemName: "gearshape").frame(width: 44, height: 40)
-            }
-            .buttonStyle(.plain)
-            .help("Settings")
-            .accessibilityLabel("Settings")
-        }
-        .frame(maxHeight: .infinity)
-        .background(Color(uiColor: .secondarySystemBackground))
-    }
-
-    private func desktopSidebarIcon(_ title: LocalizedStringKey, symbol: String, tab: Int) -> some View {
-        Button { navigateDesktop(to: tab) } label: {
-            Image(systemName: symbol)
-                .font(.system(size: 20))
-                .frame(width: 44, height: 44)
-                .foregroundStyle(selectedTab == tab ? XTheme.accentColor : XTheme.secondaryTextColor)
-                .background {
-                    if selectedTab == tab {
-                        RoundedRectangle(cornerRadius: 10).fill(XTheme.accentColor.opacity(0.12))
+                        .buttonStyle(.plain)
+                        Spacer(minLength: 0)
+                        Button { showDesktopSettings = true } label: {
+                            Image(systemName: "gearshape")
+                        }
+                        .buttonStyle(.borderless)
+                        .help("Settings")
+                        .accessibilityLabel("Settings")
                     }
                 }
+                .padding(16)
+            }
+            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
+            .toolbar(.hidden, for: .navigationBar)
+        } detail: {
+            primaryContent
+                .frame(maxWidth: 780)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(uiColor: .secondarySystemBackground))
+                .background(MacToolbarAttachment(actions: desktopActions))
         }
-        .buttonStyle(.plain)
-        .help(Text(title))
-        .accessibilityLabel(Text(title))
-        .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+        .navigationSplitViewStyle(.balanced)
     }
 
     private func navigateDesktop(to tab: Int) {
