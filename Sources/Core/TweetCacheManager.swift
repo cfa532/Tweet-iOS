@@ -119,8 +119,47 @@ final class TweetCacheManager: @unchecked Sendable {
         
         // Set up periodic cleanup
         setupPeriodicCleanup()
+
+        wipeCachedCommentListsOnce()
     }
-    
+
+    private static let commentListsWipedKey = "commentListsWipedAfterDeletionFix"
+
+    /// One-time removal of every cached comment list, for comments deleted before the
+    /// deletion fix of Dec 2026. Those rows stayed in their lists, and the comment merge
+    /// never drops a row, so a deleted comment kept showing until the cache expired.
+    /// A list is keyed by its parent's mid and every comment carries that parent in
+    /// `parentTweetId`, so one row filed under its own parent identifies the whole list.
+    /// Lists refill from the server the next time their detail screen opens.
+    private func wipeCachedCommentListsOnce() {
+        guard !UserDefaults.standard.bool(forKey: Self.commentListsWipedKey) else { return }
+        context.perform { [self] in
+            let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
+            guard let rows = try? context.fetch(request) else { return }
+
+            var listKeys = Set<String>()
+            for row in rows {
+                guard let uid = row.uid, !listKeys.contains(uid),
+                      let record = try? decodeTweetRecord(from: row),
+                      record.parentTweetId == uid else { continue }
+                listKeys.insert(uid)
+            }
+
+            var removed = 0
+            for row in rows where row.uid.map(listKeys.contains) == true {
+                context.delete(row)
+                removed += 1
+            }
+            do {
+                if context.hasChanges { try context.save() }
+                UserDefaults.standard.set(true, forKey: Self.commentListsWipedKey)
+                print("DEBUG: [TweetCacheManager] Wiped \(removed) rows from \(listKeys.count) cached comment lists")
+            } catch {
+                print("ERROR: [TweetCacheManager] Cached comment list wipe failed: \(error)")
+            }
+        }
+    }
+
     deinit {
         cleanupTimer?.invalidate()
         NotificationCenter.default.removeObserver(self)
