@@ -1272,6 +1272,10 @@ class TweetCellContentView: UIView {
                 confirmTitle: NSLocalizedString("Delete Comment", comment: "Confirm comment deletion"),
                 from: parentViewController
             ) {
+                // Record the deletion before the optimistic removal, so comment pages
+                // still in flight and the comments cache cannot put the row back.
+                TweetDeletionRegistry.shared.markDeleted(comment.mid)
+                TweetDetailCommentsCache.shared.removeComment(comment.mid, parentTweetId: parentTweet.mid)
                 NotificationCenter.default.post(
                     name: .commentDeleted,
                     object: nil,
@@ -1286,6 +1290,8 @@ class TweetCellContentView: UIView {
                             parentTweet.commentCount = count
                         }
                     } else {
+                        TweetDeletionRegistry.shared.unmarkDeleted(comment.mid)
+                        TweetDetailCommentsCache.shared.restoreComment(comment, parentTweetId: parentTweet.mid)
                         NotificationCenter.default.post(
                             name: .commentRestored,
                             object: nil,

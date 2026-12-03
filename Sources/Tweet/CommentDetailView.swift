@@ -494,6 +494,19 @@ struct CommentDetailView: View {
                             replies.removeAll { $0.mid == reply.mid }
                         }
                     }
+                ),
+                // The server refused the delete: undo the optimistic removal.
+                CommentListNotification(
+                    name: .commentRestored,
+                    key: "comment",
+                    shouldAccept: { _ in true },
+                    action: { reply, parentTweetId in
+                        if parentTweetId == comment.mid,
+                           !replies.contains(where: { $0.mid == reply.mid }) {
+                            replies.append(reply)
+                            replies.sort { $0.timestamp > $1.timestamp }
+                        }
+                    }
                 )
             ],
             externalRefreshToken: repliesRefreshToken,
@@ -564,7 +577,10 @@ struct CommentDetailView: View {
                 )
                 guard !Task.isCancelled else { return }
                 let existingIds = Set(replies.map { $0.mid })
-                let newReplies = freshReplies.compactMap { $0 }.filter { !existingIds.contains($0.mid) }
+                // Skip deletions: see TweetDetailView.refreshComments.
+                let newReplies = freshReplies.compactMap { $0 }.filter {
+                    !existingIds.contains($0.mid) && !TweetDeletionRegistry.shared.isDeleted($0.mid)
+                }
                 if !newReplies.isEmpty {
                     replies.append(contentsOf: newReplies)
                     replies.sort { $0.timestamp > $1.timestamp }

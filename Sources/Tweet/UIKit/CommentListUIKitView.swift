@@ -93,6 +93,14 @@ struct CommentListUIKitView: View {
                 notification.action(comment, parentTweetId)
             }
         }
+        .onReceive(NotificationCenter.default.publisher(for: .commentRestored)) { notif in
+            if let comment = notif.userInfo?["comment"] as? Tweet,
+               let parentTweetId = notif.userInfo?["parentTweetId"] as? String,
+               let notification = notifications.first(where: { $0.name == .commentRestored }),
+               notification.shouldAccept(comment) {
+                notification.action(comment, parentTweetId)
+            }
+        }
         .onChange(of: hasUserScrolled.wrappedValue) { _, scrolled in
             if scrolled && !hasMoreComments && !comments.isEmpty {
                 hasMoreComments = true
@@ -127,9 +135,13 @@ struct CommentListUIKitView: View {
                         // already returned, so an unfiltered append duplicates rows
                         // (and duplicate mids break `ForEach(id: \.element.mid)` in
                         // the SwiftUI sibling). Matches Android's `loadComments` and
-                        // TweetDetailView's own `refreshComments`.
+                        // TweetDetailView's own `refreshComments`. Deleted comments are
+                        // skipped for the same reason as there: deleting the bottom row
+                        // fires a load-more before the delete reaches the server.
                         let existingIds = Set(comments.map { $0.mid })
-                        comments.append(contentsOf: validComments.filter { !existingIds.contains($0.mid) })
+                        comments.append(contentsOf: validComments.filter {
+                            !existingIds.contains($0.mid) && !TweetDeletionRegistry.shared.isDeleted($0.mid)
+                        })
                     }
 
                     if newComments.count < pageSize {

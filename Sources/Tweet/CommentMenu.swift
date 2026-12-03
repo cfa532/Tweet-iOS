@@ -83,6 +83,10 @@ struct CommentMenu: View {
     }
     
     private func deleteComment(_ comment: Tweet) async throws {
+        // Record the deletion before the optimistic removal, so comment pages still in
+        // flight and the comments cache cannot put the row back.
+        TweetDeletionRegistry.shared.markDeleted(comment.mid)
+        TweetDetailCommentsCache.shared.removeComment(comment.mid, parentTweetId: parentTweet.mid)
         // Post notification for optimistic UI update
         NotificationCenter.default.post(
             name: .commentDeleted,
@@ -100,7 +104,12 @@ struct CommentMenu: View {
                 parentTweet.commentCount = count
             }
         } else {
-            // If deletion fails, post restoration notification
+            // If deletion fails, undo every optimistic step above.
+            TweetDeletionRegistry.shared.unmarkDeleted(comment.mid)
+            TweetDetailCommentsCache.shared.restoreComment(comment, parentTweetId: parentTweet.mid)
+            await MainActor.run {
+                parentTweet.commentCount = (parentTweet.commentCount ?? 0) + 1
+            }
             NotificationCenter.default.post(
                 name: .commentRestored,
                 object: nil,

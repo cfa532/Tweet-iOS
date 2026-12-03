@@ -130,6 +130,14 @@ struct CommentListView<RowView: View>: View {
                     notification.action(comment, parentTweetId)
                 }
             }
+            .onReceive(NotificationCenter.default.publisher(for: .commentRestored)) { notif in
+                if let comment = notif.userInfo?["comment"] as? Tweet,
+                   let parentTweetId = notif.userInfo?["parentTweetId"] as? String,
+                   let notification = notifications.first(where: { $0.name == .commentRestored }),
+                   notification.shouldAccept(comment) {
+                    notification.action(comment, parentTweetId)
+                }
+            }
             // The silent open-time auto-probe may have set `hasMoreComments`
             // to false without flashing the label. Re-arm on first user
             // scroll so a subsequent bottom-reach can retry.
@@ -176,9 +184,12 @@ struct CommentListView<RowView: View>: View {
                         // Merge by mid. Offset pagination over a list other users are
                         // still posting to can re-serve a comment that page N already
                         // returned, and a duplicate mid breaks the `ForEach(id:
-                        // \.element.mid)` below. Matches CommentListUIKitView.
+                        // \.element.mid)` below. Matches CommentListUIKitView, including
+                        // skipping deleted comments.
                         let existingIds = Set(comments.map { $0.mid })
-                        comments.append(contentsOf: validComments.filter { !existingIds.contains($0.mid) })
+                        comments.append(contentsOf: validComments.filter {
+                            !existingIds.contains($0.mid) && !TweetDeletionRegistry.shared.isDeleted($0.mid)
+                        })
                     }
                     
                     // Use the same logic as TweetListView

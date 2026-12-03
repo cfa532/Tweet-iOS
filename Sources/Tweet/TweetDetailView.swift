@@ -52,6 +52,29 @@ final class TweetDetailCommentsCache {
             TweetCacheManager.shared.saveTweet(comment, userId: parentTweetId)
         }
     }
+
+    /// Drops a deleted comment from both tiers. Detail screens merge cached rows in by
+    /// mid, so a row left here is painted straight back the next time a screen for this
+    /// parent appears (popping back from the deleted comment's own detail screen, or
+    /// reopening the tweet).
+    func removeComment(_ commentId: String, parentTweetId: String) {
+        commentsByParentTweetId[parentTweetId]?.removeAll { $0.mid == commentId }
+        Task { await TweetCacheManager.shared.deleteTweet(mid: commentId, from: parentTweetId) }
+    }
+
+    /// Undoes `removeComment` when the server refuses the delete. Call after the comment
+    /// is unmarked in `TweetDeletionRegistry`, which otherwise blocks the disk save. A
+    /// parent with no in-memory list is left without one, so `persistedComments` still
+    /// reads the full list from disk.
+    func restoreComment(_ comment: Tweet, parentTweetId: String) {
+        if var list = commentsByParentTweetId[parentTweetId],
+           !list.contains(where: { $0.mid == comment.mid }) {
+            list.append(comment)
+            list.sort { $0.timestamp > $1.timestamp }
+            commentsByParentTweetId[parentTweetId] = list
+        }
+        TweetCacheManager.shared.saveTweet(comment, userId: parentTweetId)
+    }
 }
 
 // MARK: - Bottom bar scroll tracker
@@ -2147,6 +2170,19 @@ struct TweetDetailView: View {
                             comments.removeAll { $0.mid == comment.mid }
                         }
                     }
+                ),
+                // The server refused the delete: undo the optimistic removal.
+                CommentListNotification(
+                    name: .commentRestored,
+                    key: "comment",
+                    shouldAccept: { _ in true },
+                    action: { comment, parentTweetId in
+                        if parentTweetId == displayTweet.mid,
+                           !comments.contains(where: { $0.mid == comment.mid }) {
+                            comments.append(comment)
+                            comments.sort { $0.timestamp > $1.timestamp }
+                        }
+                    }
                 )
             ],
             hasUserScrolled: $hasUserScrolledComments,
@@ -2381,7 +2417,12 @@ struct TweetDetailView: View {
 
                 let validComments = freshComments.compactMap { $0 }
                 let existingIds = Set(comments.map { $0.mid })
-                let newOnThisPage = validComments.filter { !existingIds.contains($0.mid) }
+                // A page fetched before a delete reached the server (or served by a node
+                // that has not synced it yet) still lists the deleted comment; the merge
+                // adds anything not on screen, so it must skip deletions explicitly.
+                let newOnThisPage = validComments.filter {
+                    !existingIds.contains($0.mid) && !TweetDeletionRegistry.shared.isDeleted($0.mid)
+                }
                 if !newOnThisPage.isEmpty {
                     comments.append(contentsOf: newOnThisPage)
                     comments.sort { $0.timestamp > $1.timestamp }
