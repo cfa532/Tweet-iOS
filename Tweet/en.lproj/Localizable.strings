@@ -715,7 +715,7 @@
 "Writable client not available" = "Writable client not available";
 "Cannot fetch tweet author" = "Cannot fetch tweet author";
 "Invalid delete response from server" = "Invalid delete response from server";
-"Tweet deleted, but failed to remove it from your feed" = "Tweet deleted, but failed to remove it from your feed";
+"Tweet deleted. Could not confirm removal from your feed on the server" = "Tweet deleted. Could not confirm removal from your feed on the server";
 "Cannot fetch author to post comment" = "Cannot fetch author to post comment";
 "Author's writable client not initialized" = "Author's writable client not initialized";
 "Cannot fetch author to delete comment" = "Cannot fetch author to delete comment";

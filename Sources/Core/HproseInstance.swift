@@ -5223,7 +5223,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             do {
                 let adminUser = await MainActor.run { User.getInstance(mid: adminId) }
                 _ = try await adminUser.resolveWritableUrl()
-                guard let client = await adminUser.writableClient(timeout: 30) else {
+                guard let client = await adminUser.writableClient(timeout: 45) else {
                     throw NSError(domain: "HproseClient", code: -1,
                                   userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Writable client not available", comment: "Writable client error")])
                 }
@@ -5253,7 +5253,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                         name: .tweetDeleteFailed,
                         object: nil,
                         userInfo: [
-                            "error": NSLocalizedString("Tweet deleted, but failed to remove it from your feed", comment: "Admin feed removal error") + ": " + ErrorMessageHelper.userFriendlyMessage(from: error)
+                            "error": NSLocalizedString("Tweet deleted. Could not confirm removal from your feed on the server", comment: "Admin feed removal error") + ": " + ErrorMessageHelper.userFriendlyMessage(from: error)
                         ]
                     )
                 }

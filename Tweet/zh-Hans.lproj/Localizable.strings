@@ -722,7 +722,7 @@
 "Writable client not available" = "可写客户端不可用";
 "Cannot fetch tweet author" = "无法获取推文作者";
 "Invalid delete response from server" = "服务器返回了无效的删除响应";
-"Tweet deleted, but failed to remove it from your feed" = "推文已删除，但无法从您的动态中移除";
+"Tweet deleted. Could not confirm removal from your feed on the server" = "推文已删除，但无法确认服务器是否已将其从您的动态中移除";
 "Cannot fetch author to post comment" = "无法获取作者以发布评论";
 "Author's writable client not initialized" = "作者的可写客户端尚未初始化";
 "Cannot fetch author to delete comment" = "无法获取作者以删除评论";

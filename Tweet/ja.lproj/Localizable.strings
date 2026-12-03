@@ -715,7 +715,7 @@
 "Writable client not available" = "書き込み用クライアントを利用できません";
 "Cannot fetch tweet author" = "ツイートの投稿者を取得できません";
 "Invalid delete response from server" = "サーバーからの削除応答が無効です";
-"Tweet deleted, but failed to remove it from your feed" = "ツイートは削除されましたが、タイムラインから削除できませんでした";
+"Tweet deleted. Could not confirm removal from your feed on the server" = "ツイートは削除されました。サーバー上のタイムラインから削除されたか確認できませんでした";
 "Cannot fetch author to post comment" = "コメント投稿先の作者を取得できません";
 "Author's writable client not initialized" = "投稿者の書き込み用クライアントが初期化されていません";
 "Cannot fetch author to delete comment" = "コメント削除先の作者を取得できません";
