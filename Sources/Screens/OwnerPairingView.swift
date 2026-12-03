@@ -72,7 +72,7 @@ struct OwnerPairingView: View {
                             .frame(maxWidth: .infinity)
                     }
                 }
-                .buttonStyle(.bordered)
+                .appButtonStyle(.bordered)
                 .disabled(isPairing)
                 .padding(.horizontal)
 
@@ -81,7 +81,7 @@ struct OwnerPairingView: View {
             .padding(.top)
             .navigationTitle(LocalizedStringKey("Pair with my node"))
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarItems(trailing: Button(LocalizedStringKey("Close")) { dismiss() })
+            .appNavigationBarItems(trailing: Button(LocalizedStringKey("Close")) { dismiss() })
             .fileImporter(isPresented: $showFileImporter, allowedContentTypes: [.json, .plainText, .data]) { result in
                 guard case .success(let url) = result else { return }
                 // A file picked outside the app's container is readable only inside

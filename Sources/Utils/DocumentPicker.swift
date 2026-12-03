@@ -159,7 +159,7 @@ struct DocumentPickerButton: View {
                 .foregroundColor(color)
                 .font(.system(size: 20))
         }
-        .sheet(isPresented: $showDocumentPicker) {
+        .appSheet(isPresented: $showDocumentPicker) {
             DocumentPicker(
                 selectedDocuments: $selectedDocuments,
                 allowedTypes: allowedTypes

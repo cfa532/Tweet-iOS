@@ -147,6 +147,7 @@ struct MediaBrowserView: View {
                     cleanupImageStates(attachments: attachments)
                 }
             )
+            .desktopButtonStyle()
             .onAppear {
                 OrientationManager.shared.unlockOrientation()
 
@@ -442,6 +443,7 @@ struct MediaBrowserView: View {
                             pdfView(for: attachment, index: index)
                         }
                     }
+                    .desktopButtonStyle()
                     .background(Color.clear)
                     .offset(y: verticalOffset(for: index))
                     .scaleEffect(contentScale(for: index))

@@ -44,6 +44,9 @@ struct ContentView: View {
     @State private var showLoginSheet = false
     @State private var notificationObservers: [NSObjectProtocol] = []
     @State private var didClearStartupNewTweetsBanner = false
+    #if !targetEnvironment(macCatalyst)
+    @State private var bottomNavigationHeight: CGFloat = 0
+    #endif
     @State private var isHandlingDeeplink = false
     @State private var isHomeNavigationReady = false
     @State private var deeplinkNavigationTask: Task<Void, Never>?
@@ -146,6 +149,9 @@ struct ContentView: View {
                     .fill(XTheme.borderColor.opacity(isNavigationVisible ? 1.0 : 0.0))
                     .frame(height: 0.5)
             }
+            .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { height in
+                bottomNavigationHeight = height
+            }
             .opacity(isNavigationVisible ? 1.0 : 0.3)
             .allowsHitTesting(true)
             .animation(animateNavigationVisibility ? .easeInOut(duration: 0.25) : nil, value: isNavigationVisible)
@@ -182,14 +188,14 @@ struct ContentView: View {
         .onChange(of: selectedTab) { _, tab in
             desktopActions.title = tab == 1 ? "Chats" : tab == 3 ? "Search" : tab == 4 ? "Profile" : "Home"
         }
-        .sheet(isPresented: $showDesktopSettings) {
+        .appSheet(isPresented: $showDesktopSettings) {
             SettingsView()
                 .environmentObject(hproseInstance)
                 .environmentObject(themeManager)
                 .frame(width: 620, height: 640)
         }
         #endif
-        .sheet(isPresented: $showComposeSheet) {
+        .appSheet(isPresented: $showComposeSheet) {
             // Native Mac sheet toolbars host their content separately. Supply
             // dependencies at this presentation boundary, including toolbar views.
             ComposeTweetView()
@@ -199,7 +205,7 @@ struct ContentView: View {
                 .frame(width: 640, height: 620)
                 #endif
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
                 .environmentObject(hproseInstance)
                 .environmentObject(themeManager)
@@ -444,6 +450,9 @@ struct ContentView: View {
                         }
                     }
                 )
+                #if !targetEnvironment(macCatalyst)
+                .safeAreaPadding(.bottom, bottomNavigationHeight)
+                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -515,7 +524,7 @@ struct ContentView: View {
                             Label("New Tweet", systemImage: "square.and.pencil")
                                 .frame(maxWidth: .infinity)
                         }
-                        .buttonStyle(.borderedProminent)
+                        .appButtonStyle(.borderedProminent)
                         .controlSize(.large)
                         Divider()
                         HStack(spacing: 10) {
@@ -577,7 +586,7 @@ struct ContentView: View {
                     .font(.system(size: 18))
                     .frame(width: 28, height: 30)
             }
-            .buttonStyle(.borderedProminent)
+            .appButtonStyle(.borderedProminent)
             .help("New Tweet")
             .accessibilityLabel("New Tweet")
             Divider().padding(.horizontal, 12).padding(.vertical, 8)

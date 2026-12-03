@@ -52,7 +52,7 @@ struct CommentDetailViewWithParent: View {
                     Button("Go Back") {
                         dismiss()
                     }
-                    .buttonStyle(.bordered)
+                    .appButtonStyle(.bordered)
                 }
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(.systemBackground))
@@ -181,10 +181,10 @@ struct CommentDetailView: View {
         }
         .navigationTitle(NSLocalizedString("Reply", comment: "Reply screen title"))
         .navigationBarTitleDisplayMode(.inline)
-        .fullScreenCover(isPresented: $showBrowser) {
+        .appFullScreenCover(isPresented: $showBrowser) {
             MediaBrowserView(tweet: comment, initialIndex: selectedMediaIndex, commentParent: parentTweet)
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
         .onReceive(NotificationCenter.default.publisher(for: .commentDeleted)) { notification in

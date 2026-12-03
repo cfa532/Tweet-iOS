@@ -65,7 +65,7 @@ struct PDFPreviewView: View {
                 downloadAndShowPDF()
             }
         }
-        .sheet(isPresented: $showPDFViewer) {
+        .appSheet(isPresented: $showPDFViewer) {
             if let pdfURL = pdfURL {
                 PDFQuickLookView(url: pdfURL)
             }
@@ -220,7 +220,7 @@ struct PDFPreviewViewFullScreen: View {
                         Button("Try Again") {
                             downloadAndShowPDF()
                         }
-                        .buttonStyle(.bordered)
+                        .appButtonStyle(.bordered)
                         .tint(.red)
                     }
                 } else {
@@ -247,7 +247,7 @@ struct PDFPreviewViewFullScreen: View {
             }
             Button("Cancel", role: .cancel) {}
         }
-        .sheet(isPresented: $showPDFViewer) {
+        .appSheet(isPresented: $showPDFViewer) {
             if let pdfURL = pdfURL {
                 PDFQuickLookView(url: pdfURL)
             }

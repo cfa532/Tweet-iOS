@@ -2293,7 +2293,7 @@ class TweetTableViewController: UITableViewController {
         // Create or update header hosting controller
         if headerHostingController == nil {
             // FIRST TIME: Create and set up header
-            let headerView = headerBuilder()
+            let headerView = AnyView(headerBuilder().desktopButtonStyle())
             let hostingController = UIHostingController(rootView: headerView)
             hostingController.view.backgroundColor = .clear
             
@@ -2347,7 +2347,7 @@ class TweetTableViewController: UITableViewController {
         } else {
             // SUBSEQUENT UPDATES: Only update content, don't reassign tableHeaderView unless necessary
             // This prevents scroll position jumps
-            headerHostingController?.rootView = headerBuilder()
+            headerHostingController?.rootView = AnyView(headerBuilder().desktopButtonStyle())
 
             // Defer the expensive SwiftUI measurement off the current run-loop turn.
             // layoutIfNeeded() + sizeThatFits() on the hosting controller are synchronous
@@ -2448,8 +2448,8 @@ class TweetTableViewController: UITableViewController {
         }
         needsFooterUpdate = false
 
-        // Show/hide loading spinner with animations
-        if isLoadingMore {
+        // Profile reads stay silent. Their explicit refresh uses the refresh control.
+        if isLoadingMore && !feedIdentifier.hasPrefix("profile_") {
             // Don't show spinner if we just showed/have no-more-tweets message
             if isShowingNoMoreTweetsMessage || (!hasMoreTweets && lastNoMoreTweetsShownTime != nil) {
                 let timeSinceMessage = lastNoMoreTweetsShownTime.map { Date().timeIntervalSince($0) } ?? 0

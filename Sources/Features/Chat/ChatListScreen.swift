@@ -65,7 +65,7 @@ struct ChatListScreen: View {
             }
             .navigationTitle(LocalizedStringKey("Chats"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Menu {
                         Button {
@@ -109,7 +109,7 @@ struct ChatListScreen: View {
                 onShowLogin: onShowLogin,
                 onShowToast: onShowToast
             )
-            .sheet(isPresented: $showStartNewChat) {
+            .appSheet(isPresented: $showStartNewChat) {
                 NavigationStack {
                     FollowingsListForChat(
                         followingUsers: followingUsers,
@@ -123,7 +123,7 @@ struct ChatListScreen: View {
                     )
                         .navigationTitle(LocalizedStringKey("Start Chat"))
                         .navigationBarTitleDisplayMode(.inline)
-                        .toolbar {
+                        .appToolbar {
                             ToolbarItem(placement: .navigationBarTrailing) {
                                 Button(LocalizedStringKey("Done")) {
                                     showStartNewChat = false

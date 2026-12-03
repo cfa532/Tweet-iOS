@@ -26,7 +26,7 @@ struct PollCreationView: View {
             }
             .navigationTitle(NSLocalizedString("Create Poll", comment: "Create poll screen title"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
                         dismiss()

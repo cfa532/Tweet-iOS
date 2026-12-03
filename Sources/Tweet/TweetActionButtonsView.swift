@@ -538,7 +538,7 @@ struct TweetActionButtonsView: View {
         }
         .frame(height: 30)
         .foregroundColor(.themeSecondaryText)
-        .sheet(isPresented: $showCommentCompose) {
+        .appSheet(isPresented: $showCommentCompose) {
             if let commentsVM = commentsVM {
                 CommentComposeView(tweet: tweet, commentsVM: commentsVM)
             } else {
@@ -552,7 +552,7 @@ struct TweetActionButtonsView: View {
                 OverlayVisibilityCoordinator.shared.endOverlay(id: "commentCompose_\(tweet.mid)", source: "TweetActionButtonsView")
             }
         }
-        .sheet(item: $shareSheetItems, onDismiss: {
+        .appSheet(item: $shareSheetItems, onDismiss: {
             attachmentPreviewImage = nil
             isPreparingShare = false
             print("DEBUG: [SHARE] Sheet dismissed, state cleared")
@@ -574,7 +574,7 @@ struct TweetActionButtonsView: View {
                     print("DEBUG: [SHARE] Share sheet appeared, hiding spinner")
                 }
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
         .onChange(of: showLoginSheet) { _, isPresented in

@@ -140,16 +140,16 @@ struct LoginView: View {
                 .disabled(isLoading)
             }
             .padding()
-            .sheet(isPresented: $showOwnerPairing) {
+            .appSheet(isPresented: $showOwnerPairing) {
                 OwnerPairingView {
                     showOwnerPairing = false
                     dismiss()
                 }
             }
-            .navigationBarItems(trailing: Button(LocalizedStringKey("Close")) {
+            .appNavigationBarItems(trailing: Button(LocalizedStringKey("Close")) {
                 dismiss()
             })
-            .sheet(isPresented: $showRegistration) {
+            .appSheet(isPresented: $showRegistration) {
                 RegistrationView(
                     onSubmit: { (username: String, password: String?, alias: String?, profile: String?, hostId: String?) in
                         let success = try await hproseInstance.registerUser(

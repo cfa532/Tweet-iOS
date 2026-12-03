@@ -109,15 +109,15 @@ struct SettingsView: View {
                 .padding(.vertical, 12)
                 .background(Color(.systemGroupedBackground))
             }
-            .sheet(isPresented: $showCacheUsage) {
+            .appSheet(isPresented: $showCacheUsage) {
                 CacheUsageView()
             }
-            .sheet(isPresented: $showLoginSheet) {
+            .appSheet(isPresented: $showLoginSheet) {
                 LoginView()
                     .environmentObject(hproseInstance)
             }
             .navigationTitle(NSLocalizedString("Settings", comment: "Settings screen title"))
-            .navigationBarItems(trailing: Button(NSLocalizedString("Done", comment: "Done button")) {
+            .appNavigationBarItems(trailing: Button(NSLocalizedString("Done", comment: "Done button")) {
                 dismiss()
             })
             .alert(NSLocalizedString("Are you sure you want to logout?", comment: "Logout confirmation alert title"), isPresented: $showLogoutConfirmation) {
@@ -231,7 +231,7 @@ private struct CacheUsageView: View {
             }
             .navigationTitle(LocalizedStringKey("Cache Usage"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .confirmationAction) {
                     Button(LocalizedStringKey("Done")) {
                         dismiss()
@@ -424,7 +424,7 @@ struct AgentTokenView: View {
                                 Label(LocalizedStringKey("Copy Token"), systemImage: "doc.on.doc")
                                     .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .appButtonStyle(.borderedProminent)
                         }
                         .padding()
                         .background(Color(.systemGray6))
@@ -446,7 +446,7 @@ struct AgentTokenView: View {
                                 }
                                 .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.bordered)
+                            .appButtonStyle(.bordered)
                             .tint(.orange)
                             .disabled(isGenerating)
                         } else {
@@ -462,7 +462,7 @@ struct AgentTokenView: View {
                                 }
                                 .frame(maxWidth: .infinity)
                             }
-                            .buttonStyle(.borderedProminent)
+                            .appButtonStyle(.borderedProminent)
                             .disabled(isGenerating)
                         }
                     }
@@ -473,7 +473,7 @@ struct AgentTokenView: View {
             }
             .navigationTitle(LocalizedStringKey("Agent Token"))
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .navigationBarTrailing) {
                     Button(LocalizedStringKey("Done")) {
                         dismiss()

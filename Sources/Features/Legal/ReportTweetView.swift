@@ -186,7 +186,7 @@ struct ReportTweetView: View {
                 .padding(.bottom, 20)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarItems(
+            .appNavigationBarItems(
                 leading: Button(LocalizedStringKey("Cancel")) {
                     dismiss()
                 },
@@ -209,7 +209,7 @@ struct ReportTweetView: View {
             }
             .animation(.easeInOut(duration: 0.3), value: showToast)
         )
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
         .alert(

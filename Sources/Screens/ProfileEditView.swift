@@ -287,9 +287,9 @@ struct ProfileEditView: View {
         ScrollView {
             formFields
         }
-        .navigationBarItems(trailing: closeButton)
+        .appNavigationBarItems(trailing: closeButton)
         .overlay(toastOverlay)
-        .sheet(isPresented: $showAgentTokenSheet) {
+        .appSheet(isPresented: $showAgentTokenSheet) {
             AgentTokenView(
                 agentToken: $agentToken,
                 isGenerating: $isGeneratingToken,
@@ -368,7 +368,7 @@ struct ProfileEditView: View {
         NavigationView {
             mainContent
         }
-        .fullScreenCover(isPresented: $showImageCropper) {
+        .appFullScreenCover(isPresented: $showImageCropper) {
             cropperView
         }
         .onChange(of: showImageCropper) { _, newValue in

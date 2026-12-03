@@ -1608,19 +1608,19 @@ struct TweetDetailView: View {
         }
         .background(XTheme.backgroundColor)
         .toolbar(.hidden, for: .navigationBar)
-        .fullScreenCover(isPresented: $showBrowser) {
+        .appFullScreenCover(isPresented: $showBrowser) {
             MediaBrowserView(
                 tweet: displayTweet,
                 initialIndex: selectedMediaIndex
             )
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
-        .sheet(isPresented: $showMenuFilterSheet) {
+        .appSheet(isPresented: $showMenuFilterSheet) {
             ContentFilterView(tweet: displayTweet)
         }
-        .sheet(isPresented: $showMenuReportSheet) {
+        .appSheet(isPresented: $showMenuReportSheet) {
             ReportTweetView(tweet: displayTweet)
         }
         .alert(
@@ -1643,7 +1643,7 @@ struct TweetDetailView: View {
                 )
             )
         }
-        .sheet(item: $menuShareItems) { data in
+        .appSheet(item: $menuShareItems) { data in
             ShareSheetView(items: data.items)
         }
         .navigationDestination(item: $selectedEmbeddedTweetForNavigation) { embeddedTweet in
@@ -2049,7 +2049,7 @@ struct TweetDetailView: View {
                         Button(NSLocalizedString("Retry", comment: "Retry button")) {
                             Task { await doReadTweet(isInitialLoad: true) }
                         }
-                        .buttonStyle(.borderedProminent)
+                        .appButtonStyle(.borderedProminent)
                     }
                     .frame(maxWidth: .infinity, minHeight: 128)
                 } else {

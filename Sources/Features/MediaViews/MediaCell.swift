@@ -399,7 +399,7 @@ struct MediaCell: View, @MainActor Equatable, @MainActor MediaCellDelegate {
             }
         }
         
-        .fullScreenCover(isPresented: $showFullScreen) {
+        .appFullScreenCover(isPresented: $showFullScreen) {
             MediaBrowserView(
                 tweet: parentTweet,
                 initialIndex: attachmentIndex,

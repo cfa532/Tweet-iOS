@@ -22,7 +22,12 @@ struct NativeMediaPager<Page: View>: UIViewControllerRepresentable {
         controller.isVideoZoomed = isVideoZoomed
         controller.content = content
         withTransaction(context.transaction) {
+            #if targetEnvironment(macCatalyst)
+            // Desktop selection is discrete, including repeated arrow-key presses.
+            controller.show(index, animated: false)
+            #else
             controller.show(index, animated: animateSelection && !UIAccessibility.isReduceMotionEnabled)
+            #endif
             controller.refreshPages()
         }
     }
@@ -35,9 +40,8 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
     private let paging = BrowserPagingScrollView()
     #if targetEnvironment(macCatalyst)
     private let pageControl: UIPageControl? = nil
-    private let pageNavigation = UIStackView()
-    private let previousPage = UIButton(type: .system)
-    private let nextPage = UIButton(type: .system)
+    private let previousPage = UIButton(type: .custom)
+    private let nextPage = UIButton(type: .custom)
     private let pageLabel = UILabel()
     #else
     private let pageControl: UIPageControl? = UIPageControl()
@@ -87,23 +91,31 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
         pageControl?.addTarget(self, action: #selector(selectPage), for: .valueChanged)
         if let pageControl { view.addSubview(pageControl) }
         #if targetEnvironment(macCatalyst)
-        previousPage.setImage(UIImage(systemName: "chevron.left"), for: .normal)
-        nextPage.setImage(UIImage(systemName: "chevron.right"), for: .normal)
+        for (button, symbol) in [(previousPage, "chevron.left"), (nextPage, "chevron.right")] {
+            // Custom buttons preserve the symbol size and contrast; Catalyst's
+            // system buttons substitute a small, accent-colored Mac image.
+            let image = UIImage(systemName: symbol,
+                withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .semibold))?
+                .withTintColor(.white, renderingMode: .alwaysOriginal)
+            button.setImage(image, for: .normal)
+            button.layer.shadowColor = UIColor.black.cgColor
+            button.layer.shadowOpacity = 0.8
+            button.layer.shadowRadius = 3
+            button.layer.shadowOffset = .zero
+            view.addSubview(button)
+        }
         previousPage.accessibilityLabel = NSLocalizedString("Previous", comment: "Previous media")
         nextPage.accessibilityLabel = NSLocalizedString("Next", comment: "Next media")
         previousPage.addTarget(self, action: #selector(selectPreviousPage), for: .touchUpInside)
         nextPage.addTarget(self, action: #selector(selectNextPage), for: .touchUpInside)
         pageLabel.textColor = .white
         pageLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
-        pageNavigation.spacing = 20
-        pageNavigation.alignment = .center
-        pageNavigation.backgroundColor = UIColor.black.withAlphaComponent(0.65)
-        pageNavigation.layer.cornerRadius = 18
-        pageNavigation.isLayoutMarginsRelativeArrangement = true
-        pageNavigation.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
-        [previousPage, pageLabel, nextPage].forEach(pageNavigation.addArrangedSubview)
-        pageNavigation.isHidden = count < 2
-        view.addSubview(pageNavigation)
+        pageLabel.textAlignment = .center
+        pageLabel.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        pageLabel.layer.cornerRadius = 16
+        pageLabel.clipsToBounds = true
+        pageLabel.isHidden = count < 2
+        view.addSubview(pageLabel)
         updatePageNavigation()
         #endif
         retainPages(around: current)
@@ -125,10 +137,13 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
             )
         }
         #if targetEnvironment(macCatalyst)
-        let navigationSize = pageNavigation.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
-        pageNavigation.frame = CGRect(x: (pageSize.width - navigationSize.width) / 2,
-            y: pageSize.height - view.safeAreaInsets.bottom - navigationSize.height - 16,
-            width: navigationSize.width, height: navigationSize.height)
+        previousPage.frame = CGRect(x: view.safeAreaInsets.left + 16,
+            y: (pageSize.height - 44) / 2, width: 44, height: 44)
+        nextPage.frame = CGRect(x: pageSize.width - view.safeAreaInsets.right - 60,
+            y: (pageSize.height - 44) / 2, width: 44, height: 44)
+        let labelWidth = pageLabel.sizeThatFits(pageSize).width + 32
+        pageLabel.frame = CGRect(x: (pageSize.width - labelWidth) / 2,
+            y: pageSize.height - view.safeAreaInsets.bottom - 48, width: labelWidth, height: 32)
         #endif
         if resized {
             paging.setContentOffset(CGPoint(x: CGFloat(current) * pageSize.width, y: 0), animated: false)
@@ -192,12 +207,36 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
     }
 
     #if targetEnvironment(macCatalyst)
-    @objc private func selectPreviousPage() { selected(max(0, current - 1)) }
-    @objc private func selectNextPage() { selected(min(count - 1, current + 1)) }
+    override var canBecomeFirstResponder: Bool { true }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        becomeFirstResponder()
+    }
+
+    override var keyCommands: [UIKeyCommand]? {
+        [(UIKeyCommand.inputLeftArrow, #selector(selectPreviousPage)),
+         (UIKeyCommand.inputRightArrow, #selector(selectNextPage))].map { input, action in
+            let command = UIKeyCommand(input: input, modifierFlags: [], action: action)
+            // UIScrollView otherwise moves by a few pixels and leaves a partial page.
+            command.wantsPriorityOverSystemBehavior = true
+            return command
+        }
+    }
+
+    @objc private func selectPreviousPage() {
+        if current > 0 { selected(current - 1) }
+    }
+    @objc private func selectNextPage() {
+        if current + 1 < count { selected(current + 1) }
+    }
     private func updatePageNavigation() {
         pageLabel.text = "\(current + 1) / \(count)"
         previousPage.isEnabled = current > 0
         nextPage.isEnabled = current + 1 < count
+        previousPage.isHidden = count < 2
+        nextPage.isHidden = count < 2
+        view.setNeedsLayout()
     }
     #endif
 

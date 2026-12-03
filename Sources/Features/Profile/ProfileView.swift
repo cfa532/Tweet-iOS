@@ -74,13 +74,13 @@ struct ProfileView: View {
     
     var body: some View {
         contentWithNavigation
-            .sheet(isPresented: $showEditSheet, onDismiss: handleSheetDismiss) {
+            .appSheet(isPresented: $showEditSheet, onDismiss: handleSheetDismiss) {
                 profileEditSheet
             }
-            .fullScreenCover(isPresented: $showAvatarFullScreen) {
+            .appFullScreenCover(isPresented: $showAvatarFullScreen) {
                 AvatarFullScreenView(user: user, isPresented: $showAvatarFullScreen)
             }
-            .fullScreenCover(isPresented: $showChatScreen) {
+            .appFullScreenCover(isPresented: $showChatScreen) {
                 NavigationStack(path: $chatNavigationPath) {
                     ChatScreen(
                         receiptId: user.mid,
@@ -125,7 +125,7 @@ struct ProfileView: View {
                     )
                 )
             }
-            .sheet(item: $profileShareData) { data in
+            .appSheet(item: $profileShareData) { data in
                 ShareSheetView(items: data.items)
             }
             .confirmationDialog(
@@ -164,7 +164,7 @@ struct ProfileView: View {
             }
             .navigationTitle("")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 toolbarContent
             }
             // The nav bar is never removed from the layout, only dimmed.

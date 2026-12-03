@@ -3,6 +3,86 @@ import SwiftUI
 // The same refresh/recovery action is presented as a desktop command on Mac and
 // a pull gesture on iOS. Focused scene values keep commands in the active window.
 extension View {
+    // Catalyst's automatic style adds a second bezel around our custom labels.
+    // Apply at each SwiftUI hosting boundary as UIKit does not pass the environment.
+    @ViewBuilder
+    func desktopButtonStyle() -> some View {
+        #if targetEnvironment(macCatalyst)
+        buttonStyle(.plain)
+        #else
+        self
+        #endif
+    }
+
+    @ViewBuilder
+    func appButtonStyle<S: PrimitiveButtonStyle>(_ mobileStyle: S) -> some View {
+        #if targetEnvironment(macCatalyst)
+        buttonStyle(.plain)
+        #else
+        buttonStyle(mobileStyle)
+        #endif
+    }
+
+    // Sheets and full-screen covers create new hosting roots, so install the
+    // desktop style inside their content rather than relying on the presenter.
+    func appSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                @ViewBuilder content: @escaping () -> Content) -> some View {
+        sheet(isPresented: isPresented, onDismiss: onDismiss) {
+            content().desktopButtonStyle()
+        }
+    }
+
+    func appSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
+                                                    @ViewBuilder content: @escaping (Item) -> Content) -> some View {
+        sheet(item: item, onDismiss: onDismiss) { item in
+            content(item).desktopButtonStyle()
+        }
+    }
+
+    func appFullScreenCover<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
+                                          @ViewBuilder content: @escaping () -> Content) -> some View {
+        fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
+            content().desktopButtonStyle()
+        }
+    }
+
+    // Navigation-bar glass is independent of SwiftUI's ButtonStyle.
+    @ViewBuilder
+    func appToolbar<Content: ToolbarContent>(@ToolbarContentBuilder content: () -> Content) -> some View {
+        #if targetEnvironment(macCatalyst)
+        if #available(iOS 26.0, *) {
+            toolbar { content().sharedBackgroundVisibility(.hidden) }
+        } else {
+            toolbar(content: content)
+        }
+        #else
+        toolbar(content: content)
+        #endif
+    }
+
+    @ViewBuilder
+    func appNavigationBarItems<Leading: View, Trailing: View>(leading: Leading, trailing: Trailing) -> some View {
+        #if targetEnvironment(macCatalyst)
+        appToolbar {
+            ToolbarItem(placement: .topBarLeading) { leading }
+            ToolbarItem(placement: .topBarTrailing) { trailing }
+        }
+        #else
+        navigationBarItems(leading: leading, trailing: trailing)
+        #endif
+    }
+
+    @ViewBuilder
+    func appNavigationBarItems<Trailing: View>(trailing: Trailing) -> some View {
+        #if targetEnvironment(macCatalyst)
+        appToolbar {
+            ToolbarItem(placement: .topBarTrailing) { trailing }
+        }
+        #else
+        navigationBarItems(trailing: trailing)
+        #endif
+    }
+
     @ViewBuilder
     func appRefreshable(action: @escaping @MainActor () async -> Void) -> some View {
         #if targetEnvironment(macCatalyst)

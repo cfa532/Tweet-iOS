@@ -178,7 +178,7 @@ struct RegistrationView: View {
                 }
                 .padding()
             }
-            .navigationBarItems(trailing: Button(NSLocalizedString("Close", comment: "Close button")) {
+            .appNavigationBarItems(trailing: Button(NSLocalizedString("Close", comment: "Close button")) {
                 if hasUnsavedChanges {
                     showExitConfirmation = true
                 } else {
@@ -206,7 +206,7 @@ struct RegistrationView: View {
             .onChange(of: alias) { _, _ in checkForChanges() }
             .onChange(of: profile) { _, _ in checkForChanges() }
             .onChange(of: hostId) { _, _ in checkForChanges() }
-            .sheet(isPresented: $showTermsOfService) {
+            .appSheet(isPresented: $showTermsOfService) {
                 TermsOfServiceView(
                     hasAcceptedTerms: $hasAcceptedTerms,
                     onAccept: {

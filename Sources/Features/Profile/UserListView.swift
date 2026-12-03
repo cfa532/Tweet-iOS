@@ -131,7 +131,7 @@ struct UserListView: View {
             await refreshUsers()
         }
         .navigationTitle(title)
-        .toolbar {
+        .appToolbar {
             // Another user's list: a small avatar with the title beside it, as on Android.
             if userId != hproseInstance.appUser.mid {
                 ToolbarItem(placement: .principal) {

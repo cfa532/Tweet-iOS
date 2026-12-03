@@ -192,7 +192,7 @@ struct TweetItemBodyView: View {
                 }
             }
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
     }

@@ -34,12 +34,12 @@ struct ImageLoadManagerDebugView: View {
                     Button("Clear History") {
                         imageManager.clearHistory()
                     }
-                    .buttonStyle(.bordered)
+                    .appButtonStyle(.bordered)
                     
                     Button("Cancel Low Priority") {
                         imageManager.cancelLoads(priority: .low)
                     }
-                    .buttonStyle(.bordered)
+                    .appButtonStyle(.bordered)
                 }
             }
             

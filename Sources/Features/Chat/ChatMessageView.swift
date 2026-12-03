@@ -298,7 +298,9 @@ private enum ChatAttachmentActions {
         }
         guard let domainURL = URL(string: domain),
               let link = attachment.getUrl(domainURL) else { return }
-        present(UIActivityViewController(activityItems: [link], applicationActivities: nil))
+        // Share link text, as Android does. WeChat's URL-item preview loads
+        // WKWebView off-main and crashes its share extension on current iOS.
+        present(UIActivityViewController(activityItems: [link.absoluteString], applicationActivities: nil))
     }
 
     /// Downloads the original file, then saves images and videos to Photos and
@@ -674,7 +676,7 @@ struct ChatImageThumbnail: View {
                 loadImage()
             }
         }
-        .fullScreenCover(isPresented: $showFullScreen) {
+        .appFullScreenCover(isPresented: $showFullScreen) {
             // Use MediaBrowserView for full-screen viewing (same as MediaCell)
             if attachment.getUrl(baseUrl) != nil {
                 // Create a mock Tweet for MediaBrowserView
@@ -1041,7 +1043,7 @@ struct ChatVideoContainer: View {
             isPlaying = false
             isLoading = false
         }
-        .fullScreenCover(isPresented: $showFullScreen, onDismiss: {
+        .appFullScreenCover(isPresented: $showFullScreen, onDismiss: {
             if let player, wasPlayingBeforeFullscreen {
                 player.play()
                 isPlaying = true
@@ -1456,7 +1458,7 @@ struct ChatAttachmentLoader: View {
                 }
             }
         }
-        .sheet(item: $documentURLItem) { item in
+        .appSheet(item: $documentURLItem) { item in
             PDFQuickLookView(url: item.url)
         }
     }

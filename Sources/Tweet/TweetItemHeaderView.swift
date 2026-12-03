@@ -109,7 +109,7 @@ struct AdminTweetContentEditSheet: View {
             .scrollDisabled(isEditorFocused)
             .navigationTitle("Edit (admin)")
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .cancellationAction) {
                     Button("Cancel") {
                         if hasUnsavedChanges {
@@ -160,7 +160,7 @@ struct AdminTweetContentEditSheet: View {
             errorMessage = ErrorMessageHelper.userFriendlyMessage(from: error)
             showErrorAlert = true
         }
-        .fullScreenCover(isPresented: $showCamera) {
+        .appFullScreenCover(isPresented: $showCamera) {
             CameraView { image, videoURL in
                 if let image { selectedImages.append(image) }
                 if let videoURL { selectedVideos.append(videoURL) }
@@ -747,13 +747,13 @@ struct TweetMenu: View {
                     .accessibilityHint("Double tap to open tweet menu")
             }
         }
-        .sheet(isPresented: $showFilterSheet) {
+        .appSheet(isPresented: $showFilterSheet) {
             ContentFilterView(tweet: tweet)
         }
-        .sheet(isPresented: $showReportSheet) {
+        .appSheet(isPresented: $showReportSheet) {
             ReportTweetView(tweet: tweet)
         }
-        .sheet(isPresented: $showAdminEditSheet) {
+        .appSheet(isPresented: $showAdminEditSheet) {
             AdminTweetContentEditSheet(tweet: editTweet ?? tweet)
                 .environmentObject(hproseInstance)
         }

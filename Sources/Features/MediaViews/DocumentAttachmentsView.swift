@@ -99,7 +99,7 @@ struct DocumentAttachmentsView: View {
             RoundedRectangle(cornerRadius: 8)
                 .stroke(Color(.systemGray4), lineWidth: 1)
         )
-        .sheet(item: $documentURLItem, onDismiss: {
+        .appSheet(item: $documentURLItem, onDismiss: {
             print("DEBUG: [DocumentAttachmentsView] Sheet dismissed")
         }) { item in
             PDFQuickLookView(url: item.url)

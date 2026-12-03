@@ -343,7 +343,7 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
             let commentsVM = CommentsViewModel(hproseInstance: hproseInstance, parentTweet: tweet)
             let commentCompose = CommentComposeView(tweet: tweet, commentsVM: commentsVM)
                 .environmentObject(hproseInstance)
-            let hostingController = UIHostingController(rootView: commentCompose)
+            let hostingController = UIHostingController(rootView: commentCompose.desktopButtonStyle())
 
             let overlayId = "commentCompose_\(tweet.mid)"
             activeCommentOverlayId = overlayId

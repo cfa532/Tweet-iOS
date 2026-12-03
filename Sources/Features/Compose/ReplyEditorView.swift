@@ -61,7 +61,7 @@ struct ReplyEditorView: View {
         } message: {
             Text(NSLocalizedString("You have unsaved content. Are you sure you want to discard your reply?", comment: "Discard reply confirmation"))
         }
-        .fullScreenCover(isPresented: $showCamera) {
+        .appFullScreenCover(isPresented: $showCamera) {
             CameraView { image, videoURL in
                 if let image = image {
                     selectedImages.append(image)
@@ -71,10 +71,10 @@ struct ReplyEditorView: View {
                 }
             }
         }
-        .sheet(isPresented: $showImagePicker) {
+        .appSheet(isPresented: $showImagePicker) {
             PhotosPicker("Select Media", selection: $selectedItems, matching: .any(of: [.images, .videos]))
         }
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
         .onAppear {
@@ -146,7 +146,7 @@ struct ReplyEditorView: View {
                 showToastMessage(ErrorMessageHelper.userFriendlyMessage(from: error), type: .error)
             }
         }
-        .toolbar {
+        .appToolbar {
             // Keyboard accessory: an explicit "Done" whenever the editor is open.
             //
             // Gated on isExpanded on purpose. A `.keyboard` placement registers a

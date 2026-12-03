@@ -51,11 +51,11 @@ struct AppHeaderView: View {
         }
         .padding(.horizontal)
         .background(XTheme.backgroundColor)
-        .sheet(isPresented: $isLoginSheetPresented) {
+        .appSheet(isPresented: $isLoginSheetPresented) {
             LoginView()
                 .environmentObject(hproseInstance)
         }
-        .sheet(isPresented: $isSettingsSheetPresented) {
+        .appSheet(isPresented: $isSettingsSheetPresented) {
             SettingsView()
                 .environmentObject(hproseInstance)
                 .environmentObject(themeManager)

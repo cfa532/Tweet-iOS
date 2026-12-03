@@ -132,6 +132,7 @@ struct TweetApp: App {
             }
             #if targetEnvironment(macCatalyst)
             .background(MacWindowConfiguration())
+            .buttonStyle(.plain)
             #endif
             .alert(item: $globalAlert) { alert in
                 Alert(title: Text("Error"), message: Text(alert.message), dismissButton: .default(Text("OK")))

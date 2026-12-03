@@ -144,7 +144,7 @@ struct CommentComposeView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
                         Avatar(user: hproseInstance.appUser, size: 32)
@@ -255,10 +255,10 @@ struct CommentComposeView: View {
         } message: {
             Text(NSLocalizedString("To post comments, you need to log in to your account.", comment: "Login required for comments message"))
         }
-        .sheet(isPresented: $showLoginView) {
+        .appSheet(isPresented: $showLoginView) {
             LoginView()
         }
-        .fullScreenCover(isPresented: $showCamera) {
+        .appFullScreenCover(isPresented: $showCamera) {
             CameraView { image, videoURL in
                 if let image = image {
                     selectedImages.append(image)

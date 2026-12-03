@@ -129,7 +129,7 @@ struct ContentFilterView: View {
                 .padding(.bottom, 20)
             }
             .navigationBarTitleDisplayMode(.inline)
-            .navigationBarItems(
+            .appNavigationBarItems(
                 leading: Button(LocalizedStringKey("Cancel")) {
                     dismiss()
                 },
@@ -155,7 +155,7 @@ struct ContentFilterView: View {
             }
             .animation(.easeInOut(duration: 0.3), value: showToast)
         )
-        .sheet(isPresented: $showLoginSheet) {
+        .appSheet(isPresented: $showLoginSheet) {
             LoginView()
         }
         .alert(

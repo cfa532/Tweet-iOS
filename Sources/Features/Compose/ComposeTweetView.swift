@@ -48,7 +48,7 @@ struct ComposeTweetView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
+            .appToolbar {
                 ToolbarItem(placement: .principal) {
                     HStack(spacing: 8) {
                         Avatar(user: hproseInstance.appUser, size: 32)
@@ -133,10 +133,10 @@ struct ComposeTweetView: View {
         } message: {
             Text(NSLocalizedString("To post tweets, you need to log in to your account.", comment: "Login required for tweets message"))
         }
-        .sheet(isPresented: $showLoginView) {
+        .appSheet(isPresented: $showLoginView) {
             LoginView()
         }
-        .fullScreenCover(isPresented: $showCamera) {
+        .appFullScreenCover(isPresented: $showCamera) {
             CameraView { image, videoURL in
                 if let image = image {
                     viewModel.selectedImages.append(image)

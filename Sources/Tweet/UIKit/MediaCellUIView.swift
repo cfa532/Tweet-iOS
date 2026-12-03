@@ -5029,7 +5029,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         let audioView = SimpleAudioPlayer(url: url, autoPlay: isVisible)
             .environmentObject(MuteState.shared)
 
-        let hostingController = UIHostingController(rootView: AnyView(audioView))
+        let hostingController = UIHostingController(rootView: AnyView(audioView.desktopButtonStyle()))
         hostingController.view.backgroundColor = .clear
         hostingController.view.insetsLayoutMarginsFromSafeArea = false
         hostingController.view.layer.cornerRadius = 8

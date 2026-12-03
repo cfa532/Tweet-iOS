@@ -457,7 +457,7 @@ class TweetBodyUIView: UIView {
                 attachments: audioAttachments
             )
             let hostingController = ensureAudioHostingController(parentViewController: parentViewController)
-            hostingController.rootView = AnyView(audioView)
+            hostingController.rootView = AnyView(audioView.desktopButtonStyle())
             hostingController.view.invalidateIntrinsicContentSize()
             hostingController.view.setNeedsLayout()
 
@@ -535,7 +535,7 @@ class TweetBodyUIView: UIView {
                 maxDocuments: 2
             )
             let hostingController = ensureDocumentHostingController(parentViewController: parentViewController)
-            hostingController.rootView = AnyView(docView)
+            hostingController.rootView = AnyView(docView.desktopButtonStyle())
             hostingController.view.invalidateIntrinsicContentSize()
             hostingController.view.setNeedsLayout()
 
