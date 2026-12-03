@@ -73,6 +73,9 @@ struct MediaPicker: View {
             }
             
             // Camera button (show if images or videos are supported)
+            #if !targetEnvironment(macCatalyst)
+            // UIKit's camera picker is not supported on Mac. PhotosPicker above
+            // remains the attachment entry point for desktop photos and videos.
             if supportedTypes.contains(.image) || supportedTypes.contains(.movie) {
                 Button(action: {
                     showCamera = true
@@ -82,6 +85,7 @@ struct MediaPicker: View {
                         .font(.system(size: 20))
                 }
             }
+            #endif
         }
     }
     

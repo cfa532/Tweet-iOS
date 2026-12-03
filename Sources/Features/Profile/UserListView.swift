@@ -119,7 +119,7 @@ struct UserListView: View {
                 Color.clear.frame(height: 60)
             }
         }
-        .refreshable {
+        .appRefreshable {
             await refreshUsers()
         }
         /// Run initial fetch after the navigation transition so the push animation stays fluid.

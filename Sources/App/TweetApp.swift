@@ -130,6 +130,9 @@ struct TweetApp: App {
                     ProgressView(NSLocalizedString("Loading...", comment: "App loading progress"))
                 }
             }
+            #if targetEnvironment(macCatalyst)
+            .background(MacWindowConfiguration())
+            #endif
             .alert(item: $globalAlert) { alert in
                 Alert(title: Text("Error"), message: Text(alert.message), dismissButton: .default(Text("OK")))
             }
@@ -165,6 +168,9 @@ struct TweetApp: App {
                 DeeplinkDelivery.shared.deliver(url)
             }
         }
+        #if targetEnvironment(macCatalyst)
+        .commands { MacAppCommands() }
+        #endif
     }
 
     private func presentError(_ notification: Notification, fallback: String) {
@@ -176,3 +182,18 @@ struct TweetApp: App {
         }
     }
 } 
+
+#if targetEnvironment(macCatalyst)
+/// Apply desktop window limits after SwiftUI attaches the root view to its scene.
+private struct MacWindowConfiguration: UIViewRepresentable {
+    func makeUIView(context: Context) -> UIView { WindowView() }
+    func updateUIView(_ uiView: UIView, context: Context) {}
+
+    private final class WindowView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            window?.windowScene?.sizeRestrictions?.minimumSize = CGSize(width: 840, height: 620)
+        }
+    }
+}
+#endif

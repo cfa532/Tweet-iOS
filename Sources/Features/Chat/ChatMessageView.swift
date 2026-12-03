@@ -13,10 +13,6 @@ import ImageIO
 import UniformTypeIdentifiers
 import Photos
 
-private enum ChatAttachmentLayout {
-    @MainActor static var width: CGFloat { UIScreen.main.bounds.width * 0.6 }
-}
-
 /// Marks URLs inside a chat bubble as tappable links (Text renders `.link` runs as
 /// links that open in Safari, matching the tweet-detail tap behavior).
 /// Same detector pattern as TweetDetailView/TweetBodyUIView: a static NSDataDetector
@@ -67,6 +63,7 @@ private enum ChatMessageLinks {
 
 struct ChatMessageView: View {
     let message: ChatMessage
+    let attachmentWidth: CGFloat
     let pendingAttachment: HproseInstance.PendingTweetUpload.ItemData?
     let allMessages: [ChatMessage] // Stable reference to compute properties
     let currentIndex: Int          // Stable index to compute properties
@@ -170,7 +167,7 @@ struct ChatMessageView: View {
 
                 // Row 2: Attachments
                 if let pendingAttachment {
-                    PendingChatAttachmentView(attachment: pendingAttachment)
+                    PendingChatAttachmentView(attachment: pendingAttachment, width: attachmentWidth)
                 } else if let attachments = message.attachments, !attachments.isEmpty {
                     HStack(spacing: 4) {
                         Group {
@@ -179,6 +176,7 @@ struct ChatMessageView: View {
                                 if attachment.type == .image {
                                     ChatImageThumbnail(
                                         attachment: attachment,
+                                        width: attachmentWidth,
                                         isFromCurrentUser: isFromCurrentUser,
                                         senderUser: messageSenderUser,
                                         senderBaseUrl: messageSenderBaseUrl
@@ -187,6 +185,7 @@ struct ChatMessageView: View {
                                     // Display the video player with chat-specific UI
                                     ChatVideoContainer(
                                         messageId: message.id,
+                                        width: attachmentWidth,
                                         attachment: attachment,
                                         isFromCurrentUser: isFromCurrentUser,
                                         senderUser: messageSenderUser,
@@ -209,7 +208,7 @@ struct ChatMessageView: View {
                                 ChatMultipleAttachmentsLoader(attachments: attachments, isFromCurrentUser: isFromCurrentUser)
                             }
                         }
-                        .frame(width: ChatAttachmentLayout.width)
+                        .frame(width: attachmentWidth)
                         .clipped()
                         .contentShape(Rectangle())
                         .contextMenu {
@@ -414,6 +413,7 @@ private enum ChatAttachmentActions {
 
 private struct PendingChatAttachmentView: View {
     let attachment: HproseInstance.PendingTweetUpload.ItemData
+    let width: CGFloat
     @State private var thumbnail: CGImage?
 
     private var mediaType: UTType? {
@@ -428,7 +428,7 @@ private struct PendingChatAttachmentView: View {
             if isImage {
                 Group {
                     if let thumbnail {
-                        ChatImageBubble(image: Image(decorative: thumbnail, scale: 1))
+                        ChatImageBubble(image: Image(decorative: thumbnail, scale: 1), width: width)
                             .accessibilityLabel(attachment.fileName)
                     } else {
                         Label(attachment.fileName, systemImage: "photo")
@@ -444,7 +444,7 @@ private struct PendingChatAttachmentView: View {
                         .padding(6)
                         .accessibilityLabel(Text("Uploading attachments..."))
                 }
-                .frame(width: ChatAttachmentLayout.width)
+                .frame(width: width)
             } else {
                 VStack(alignment: .leading, spacing: 6) {
                     if let thumbnail {
@@ -467,7 +467,7 @@ private struct PendingChatAttachmentView: View {
                     }
                 }
                 .padding(8)
-                .frame(width: ChatAttachmentLayout.width)
+                .frame(width: width)
                 .background(Color(.systemGray6), in: RoundedRectangle(cornerRadius: 12))
             }
         }
@@ -602,9 +602,9 @@ struct AttachmentView: View {
 // Share the image frame across the local preview, cached image, and final image.
 private struct ChatImageBubble: View {
     let image: Image
+    let width: CGFloat
 
     var body: some View {
-        let width = ChatAttachmentLayout.width
         image
             .resizable()
             .aspectRatio(contentMode: .fill)
@@ -619,6 +619,7 @@ private struct ChatImageBubble: View {
 
 struct ChatImageThumbnail: View {
     let attachment: MimeiFileType
+    let width: CGFloat
     let isFromCurrentUser: Bool
     let senderUser: User?
     let senderBaseUrl: URL?
@@ -688,13 +689,12 @@ struct ChatImageThumbnail: View {
     
     @ViewBuilder
     private func chatImageThumbnail() -> some View {
-        let width = ChatAttachmentLayout.width
         let maxHeight = width * 1.1 // Standard height for chat images
         
         // Use the same approach as MediaCell
         if let image = image {
             // Show loaded image
-            ChatImageBubble(image: Image(uiImage: image))
+            ChatImageBubble(image: Image(uiImage: image), width: width)
                 .onTapGesture {
                     showFullScreen = true
                 }
@@ -702,7 +702,7 @@ struct ChatImageThumbnail: View {
             // Show loading state with cached placeholder
             // CRITICAL: Use memory-only cache check to avoid blocking disk I/O in view body
             if let cachedImage = ImageCacheManager.shared.getCompressedImageFromMemory(for: attachment) {
-                ChatImageBubble(image: Image(uiImage: cachedImage))
+                ChatImageBubble(image: Image(uiImage: cachedImage), width: width)
                     .overlay(
                         ProgressView()
                             .progressViewStyle(CircularProgressViewStyle(tint: .white))
@@ -732,7 +732,7 @@ struct ChatImageThumbnail: View {
             // Show cached placeholder if available, otherwise fallback
             // CRITICAL: Use memory-only cache check to avoid blocking disk I/O in view body
             if let cachedImage = ImageCacheManager.shared.getCompressedImageFromMemory(for: attachment) {
-                ChatImageBubble(image: Image(uiImage: cachedImage))
+                ChatImageBubble(image: Image(uiImage: cachedImage), width: width)
                     .onTapGesture {
                         showFullScreen = true
                     }
@@ -762,7 +762,6 @@ struct ChatImageThumbnail: View {
     @ViewBuilder
     private var chatImageFallback: some View {
         let aspectRatio = CGFloat(max(attachment.aspectRatio ?? 1.0, 0.8))
-        let width = ChatAttachmentLayout.width
         
         RoundedRectangle(cornerRadius: 8)
             .fill(Color(.systemGray6))
@@ -863,6 +862,7 @@ struct ChatImageThumbnail: View {
 
 struct ChatVideoContainer: View {
     let messageId: String
+    let width: CGFloat
     let attachment: MimeiFileType
     let isFromCurrentUser: Bool
     let senderUser: User?
@@ -896,7 +896,7 @@ struct ChatVideoContainer: View {
     }
 
     private var gridHeight: CGFloat {
-        ChatAttachmentLayout.width / gridAspectRatio
+        width / gridAspectRatio
     }
 
     var body: some View {
@@ -905,7 +905,7 @@ struct ChatVideoContainer: View {
             if let player = player {
                 VideoPlayer(player: player)
                     .aspectRatio(videoAR, contentMode: .fill)
-                    .frame(width: ChatAttachmentLayout.width, height: gridHeight)
+                    .frame(width: width, height: gridHeight)
                     .clipped()
                     .disabled(true) // Disable built-in controls to prevent tap interception
                     .onAppear {
@@ -943,7 +943,7 @@ struct ChatVideoContainer: View {
             } else {
                 RoundedRectangle(cornerRadius: 8)
                     .fill(Color(.systemGray5))
-                    .frame(width: ChatAttachmentLayout.width, height: gridHeight)
+                    .frame(width: width, height: gridHeight)
                     .overlay(
                         VStack(spacing: 12) {
                             ProgressView()
@@ -997,9 +997,9 @@ struct ChatVideoContainer: View {
                 .padding(.horizontal, 8)
                 .padding(.bottom, 8)
             }
-            .frame(width: ChatAttachmentLayout.width, height: gridHeight)
+            .frame(width: width, height: gridHeight)
         }
-        .frame(width: ChatAttachmentLayout.width, height: gridHeight)
+        .frame(width: width, height: gridHeight)
         .background(Color.black)
         .clipShape(RoundedRectangle(cornerRadius: 12))
         .overlay(

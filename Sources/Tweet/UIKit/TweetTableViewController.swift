@@ -1318,10 +1318,12 @@ class TweetTableViewController: UITableViewController {
     }
 
     private func setupRefreshControl() {
+        #if !targetEnvironment(macCatalyst)
         customRefreshControl = UIRefreshControl()
         customRefreshControl?.tintColor = XTheme.accent
         customRefreshControl?.addTarget(self, action: #selector(handleRefresh), for: .valueChanged)
         tableView.refreshControl = customRefreshControl
+        #endif
     }
 
     private func tweetForRow(_ row: Int) -> Tweet? {
@@ -4555,3 +4557,22 @@ extension TweetTableViewController: UITableViewDataSourcePrefetching {
         // No action needed - prefetch is async cache warming only.
     }
 }
+
+#if targetEnvironment(macCatalyst)
+extension TweetTableViewController: MacPageScrollDelegate {
+    func scrollPage(_ direction: CGFloat) {
+        cancelBackgroundResumeForUserScroll()
+        isSettlingScrollToTop = false
+        isScrollingToTop = false
+        isScrollingBackward = direction < 0
+        MacPageScrolling.scroll(tableView, direction: direction)
+        // Keyboard paging is user input, but does not start a touch drag. Keep
+        // pagination, preload, playback visibility and saved position in sync.
+        autoLoadMoreCountDuringCurrentScrollGesture = 0
+        triggerAutoLoadMoreIfNeeded(reason: "keyboard page", countsTowardScrollGestureLimit: true)
+        updateVisibleTweetsForVideoPlayback()
+        runScrollStopPreloadWhenIdle()
+        saveScrollPositionIfNeeded()
+    }
+}
+#endif

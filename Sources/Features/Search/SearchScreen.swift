@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct SearchScreen: View {
+    let focusRequest: Int
     let onShowLogin: (() -> Void)?
     let onShowToast: ((String, Bool) -> Void)?
     @StateObject private var searchViewModel = SearchViewModel.shared
@@ -8,7 +9,8 @@ struct SearchScreen: View {
     @State private var navigationPath = NavigationPath()
     @FocusState private var isSearchFieldFocused: Bool
 
-    init(onShowLogin: (() -> Void)? = nil, onShowToast: ((String, Bool) -> Void)? = nil) {
+    init(focusRequest: Int = 0, onShowLogin: (() -> Void)? = nil, onShowToast: ((String, Bool) -> Void)? = nil) {
+        self.focusRequest = focusRequest
         self.onShowLogin = onShowLogin
         self.onShowToast = onShowToast
     }
@@ -209,6 +211,11 @@ struct SearchScreen: View {
                 }
             )
         }
+        .desktopBackNavigation(path: $navigationPath)
+        #if targetEnvironment(macCatalyst)
+        .onAppear { isSearchFieldFocused = true }
+        .onChange(of: focusRequest) { _, _ in isSearchFieldFocused = true }
+        #endif
     }
 }
 

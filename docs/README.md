@@ -1,6 +1,6 @@
 # Tweet-iOS
 
-A Twitter-like iOS application with a UIKit/SwiftUI hybrid architecture, featuring real-time social media, HLS video streaming, and advanced caching.
+A Twitter-like iOS and macOS application with a UIKit/SwiftUI hybrid architecture, featuring real-time social media, HLS video streaming, and advanced caching. The Mac app uses Mac Catalyst and shares the iOS screens, storage, and backend integration.
 
 ## Features
 
@@ -54,9 +54,8 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for full details.
 
 ### Requirements
 
-- iOS 17.0+
-- Xcode 15.0+
-- Swift 5.9+
+- iOS 18.0+ or macOS 15.0+
+- Xcode with Swift 6 support (Mac build verified with Xcode 27.2)
 
 ### Setup
 
@@ -64,6 +63,52 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for full details.
 2. Install dependencies: `pod install`
 3. Open `Tweet.xcworkspace`
 4. Build and run (Scheme: `Tweet`)
+
+### macOS
+
+Select **My Mac (Mac Catalyst)** as the destination for the `Tweet` scheme in
+`Tweet.xcworkspace`. Both Apple silicon and Intel Macs are supported. CocoaPods
+and the vendored FFmpegKit frameworks include Catalyst support; a normal checkout
+does not require rebuilding FFmpeg.
+
+For an unsigned local build:
+
+```sh
+xcodebuild -workspace Tweet.xcworkspace -scheme Tweet -configuration Debug \
+  -destination 'generic/platform=macOS,variant=Mac Catalyst' \
+  -derivedDataPath build/Mac CODE_SIGNING_ALLOWED=NO build
+```
+
+The app is written to `build/Mac/Build/Products/Debug-maccatalyst/Tweet.app`.
+For distribution, select a signing team and archive for Mac Catalyst, then use
+Xcode's normal Mac distribution flow. Signing and notarization are separate from
+the unsigned build above.
+
+The Mac destination uses Apple's Mac interface idiom, an icon-only sidebar by
+default, a bounded reading column, and a native title-bar toolbar. Home, Chats,
+Search, and Profile icons have hover labels. Toggle Sidebar Labels in the toolbar
+or Navigate menu expands the rail into the resizable labeled sidebar. Composing and Settings use
+sized desktop sheets. The Navigate menu exposes Home (Command-1), Chats
+(Command-2), Search (Command-F), Profile (Command-4), Back (Command-[), Refresh
+(Command-R), and Toggle Sidebar Labels (Command-Option-S). New Tweet is Command-N
+and Settings is Command-comma. Page Up and Page Down scroll the visible content
+pane by a viewport with a small overlap. Mouse-wheel and trackpad scrolling use
+the native scroll views.
+
+Refresh in the toolbar/menu invokes the visible screen's existing pull-to-refresh
+operation, including profile and detail recovery. Mac does not instantiate iOS
+refresh controls or page dots; the media browser provides previous/next buttons
+and a page count. iOS keeps its tab bar, floating feed header, pull gestures, and
+page dots.
+
+Photos and videos are selected through the media picker; the iOS camera capture
+button is omitted on Mac. Uploads can continue while the app window is in the
+background; quitting the app or putting the Mac to sleep can still interrupt
+them, with the existing pending-upload retry flow retained.
+
+Mac sandbox permissions are in `Tweet/Tweet-Mac.entitlements`. The network server
+permission is required by the local HTTP video playback proxy. The backend and
+sync contract are shared with iOS.
 
 ### Key Files
 

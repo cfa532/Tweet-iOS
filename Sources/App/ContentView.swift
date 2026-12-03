@@ -16,6 +16,13 @@ struct ContentView: View {
     @StateObject private var followingsTweetViewModel = FollowingsTweetViewModel.shared
     @EnvironmentObject private var themeManager: ThemeManager
     @State private var selectedTab = 0
+    @State private var searchFocusRequest = 0
+    #if targetEnvironment(macCatalyst)
+    @StateObject private var desktopActions = MacWindowActions()
+    @State private var profileNavigationPath = NavigationPath()
+    @State private var isSidebarCompact = true
+    @State private var showDesktopSettings = false
+    #endif
     @State private var showComposeSheet = false
     @State private var isNavigationVisible = true
     @State private var animateNavigationVisibility = true
@@ -42,96 +49,15 @@ struct ContentView: View {
     @State private var deeplinkNavigationTask: Task<Void, Never>?
     @State private var deeplinkNavigationID = UUID()
     
-    var body: some View {
+    private var applicationLayout: some View {
         ZStack(alignment: .bottom) {
-            // Main content area
-            VStack(spacing: 0) {
-                if selectedTab == 0 {
-                    NavigationStack(path: $navigationPath) {
-                        HomeView(
-                            navigationPath: $navigationPath,
-                            onNavigationVisibilityChanged: { isVisible in
-                                // Disabled to prevent dual updates (NotificationCenter handles this)
-                            },
-                            onReturnToHome: {
-                                selectedTab = 0
-                            },
-                            onShowLogin: {
-                                showLoginSheet = true
-                            },
-                            onShowToast: { message, isError in
-                                toastMessage = message
-                                toastType = isError ? .error : .success
-                                showToast = true
-                                let delay = isError ? 5.0 : 2.0
-                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                                    withAnimation { showToast = false }
-                                }
-                            }
-                        )
-                    }
-                    .onAppear {
-                        isHomeNavigationReady = true
-                    }
-                    .onDisappear {
-                        isHomeNavigationReady = false
-                    }
-                } else if selectedTab == 1 {
-                    NavigationStack(path: $chatNavigationPath) {
-                        ChatListScreen(
-                            navigationPath: $chatNavigationPath,
-                            onProfileNavigate: {
-                                isInProfileFromChat = true
-                            },
-                            onChatNavigate: {
-                                isInProfileFromChat = false
-                                isInChatScreen = true
-                            },
-                            onShowLogin: {
-                                showLoginSheet = true
-                            },
-                            onShowToast: { message, isError in
-                                toastMessage = message
-                                toastType = isError ? .error : .success
-                                showToast = true
-                                let delay = isError ? 5.0 : 2.0
-                                DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                                    withAnimation { showToast = false }
-                                }
-                            }
-                        )
-                    }
-                    .onChange(of: chatNavigationPath.count) { _, count in
-                        if count == 0 {
-                            // Reset all flags when back at root
-                            isInChatScreen = false
-                            isInProfileFromChat = false
-                        } else if !isInProfileFromChat {
-                            // If count > 0 and we haven't explicitly set profile flag, assume it's ChatScreen
-                            isInChatScreen = true
-                        }
-                        // If isInProfileFromChat is true, keep tab bar visible (isInChatScreen stays false)
-                    }
-                } else if selectedTab == 3 {
-                    SearchScreen(
-                        onShowLogin: {
-                            showLoginSheet = true
-                        },
-                        onShowToast: { message, isError in
-                            toastMessage = message
-                            toastType = isError ? .error : .success
-                            showToast = true
-                            let delay = isError ? 5.0 : 2.0
-                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                                withAnimation { showToast = false }
-                            }
-                        }
-                    )
-                }
-            }
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(XTheme.backgroundColor)
+            #if targetEnvironment(macCatalyst)
+            desktopLayout
+            #else
+            primaryContent
+            #endif
             
+            #if !targetEnvironment(macCatalyst)
             // Custom Tab Bar - Hide when in chat screen, but show when in profile from chat
             if !isInChatScreen || isInProfileFromChat {
                 HStack(spacing: 0) {
@@ -153,6 +79,8 @@ struct ContentView: View {
                         .foregroundColor(isHomeActive ? XTheme.accentColor : XTheme.secondaryTextColor)
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityLabel(Text("Home"))
+                .keyboardShortcut("1", modifiers: .command)
                 
                 // Chat Tab
                 Button(action: {
@@ -178,32 +106,20 @@ struct ContentView: View {
                     }
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityLabel(Text("Chat"))
+                .keyboardShortcut("2", modifiers: .command)
                 
                 // Compose Tab
                 Button(action: {
-                    if hproseInstance.appUser.isGuest {
-                        showLoginSheet = true
-                        return
-                    }
-                    // Check if user has no valid cloudDrivePort and has reached tweet limit
-                    let cloudDrivePort = hproseInstance.appUser.cloudDrivePort
-                    let tweetCount = hproseInstance.appUser.tweetCount ?? 0
-                    
-                    print("DEBUG: [Tweet Limit Check] cloudDrivePort: \(cloudDrivePort), tweetCount: \(tweetCount)")
-                    
-                    if (cloudDrivePort <= 0) && (tweetCount >= 5) {
-                        print("DEBUG: [Tweet Limit Check] ❌ LIMIT REACHED - Showing alert")
-                        showCloudDriveLimitAlert = true
-                    } else {
-                        print("DEBUG: [Tweet Limit Check] ✅ ALLOWED - cloudDrivePort: \(cloudDrivePort > 0 ? "valid" : "invalid"), tweetCount: \(tweetCount)/5")
-                        showComposeSheet = true
-                    }
+                    presentComposer()
                 }) {
                     Image(systemName: "square.and.pencil")
                         .font(.system(size: 24))
                         .foregroundColor(XTheme.secondaryTextColor)
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityLabel(Text("New Tweet"))
+                .keyboardShortcut("n", modifiers: .command)
                 
                 // Search Tab
                 Button(action: {
@@ -214,6 +130,8 @@ struct ContentView: View {
                         .foregroundColor(selectedTab == 3 ? XTheme.accentColor : XTheme.secondaryTextColor)
                 }
                 .frame(maxWidth: .infinity)
+                .accessibilityLabel(Text("Search"))
+                .keyboardShortcut("f", modifiers: .command)
             }
             .padding(.top, 16)
             .padding(.bottom, 2)
@@ -234,6 +152,8 @@ struct ContentView: View {
             .animation(animateNavigationVisibility ? .easeInOut(duration: 0.25) : nil, value: shouldHideHeight)
         }
 
+        #endif
+
         if isHandlingDeeplink {
             DeeplinkLoadingPlaceholderView()
                 .ignoresSafeArea()
@@ -250,11 +170,42 @@ struct ContentView: View {
         }
         .background(XTheme.backgroundColor)
         .ignoresSafeArea(.keyboard, edges: .bottom)
+    }
+
+    // Separate layout from presentation/lifecycle modifiers to keep SwiftUI's
+    // generic expression small enough for the compiler to check reliably.
+    private var presentedLayout: some View {
+        applicationLayout
+        #if targetEnvironment(macCatalyst)
+        .focusedSceneObject(desktopActions)
+        .onAppear { configureDesktopActions() }
+        .onChange(of: selectedTab) { _, tab in
+            desktopActions.title = tab == 1 ? "Chats" : tab == 3 ? "Search" : tab == 4 ? "Profile" : "Home"
+        }
+        .sheet(isPresented: $showDesktopSettings) {
+            SettingsView()
+                .environmentObject(hproseInstance)
+                .environmentObject(themeManager)
+                .frame(width: 620, height: 640)
+        }
+        #endif
         .sheet(isPresented: $showComposeSheet) {
+            // Native Mac sheet toolbars host their content separately. Supply
+            // dependencies at this presentation boundary, including toolbar views.
             ComposeTweetView()
+                .environmentObject(hproseInstance)
+                .environmentObject(themeManager)
+                #if targetEnvironment(macCatalyst)
+                .frame(width: 640, height: 620)
+                #endif
         }
         .sheet(isPresented: $showLoginSheet) {
             LoginView()
+                .environmentObject(hproseInstance)
+                .environmentObject(themeManager)
+                #if targetEnvironment(macCatalyst)
+                .frame(width: 520, height: 600)
+                #endif
         }
         .onChange(of: showComposeSheet) { _, isPresented in
             if isPresented {
@@ -282,6 +233,10 @@ struct ContentView: View {
                 OverlayVisibilityCoordinator.shared.endOverlay(id: "tweetLimitAlert", source: "ContentView")
             }
         }
+    }
+
+    private var statusLayout: some View {
+        presentedLayout
         .overlay(
             // Toast message overlay
             VStack(spacing: 8) {
@@ -363,6 +318,10 @@ struct ContentView: View {
                 }
             }
         )
+    }
+
+    var body: some View {
+        statusLayout
         .onAppear {
             if !didClearStartupNewTweetsBanner {
                 didClearStartupNewTweetsBanner = true
@@ -379,11 +338,307 @@ struct ContentView: View {
         }
         .onDisappear {
             cleanupNotificationObservers()
+            #if targetEnvironment(macCatalyst)
+            desktopActions.disconnect()
+            #endif
         }
         .environmentObject(hproseInstance)
         .environmentObject(themeManager)
     }
     
+
+    private var primaryContent: some View {
+        VStack(spacing: 0) {
+            if selectedTab == 0 {
+                NavigationStack(path: $navigationPath) {
+                    HomeView(
+                        navigationPath: $navigationPath,
+                        onNavigationVisibilityChanged: { isVisible in
+                            // Disabled to prevent dual updates (NotificationCenter handles this)
+                        },
+                        onReturnToHome: {
+                            selectedTab = 0
+                        },
+                        onShowLogin: {
+                            showLoginSheet = true
+                        },
+                        onShowToast: { message, isError in
+                            toastMessage = message
+                            toastType = isError ? .error : .success
+                            showToast = true
+                            let delay = isError ? 5.0 : 2.0
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                withAnimation { showToast = false }
+                            }
+                        }
+                    )
+                }
+                .desktopBackNavigation(path: $navigationPath)
+                .onAppear {
+                    isHomeNavigationReady = true
+                }
+                .onDisappear {
+                    isHomeNavigationReady = false
+                }
+            } else if selectedTab == 1 {
+                NavigationStack(path: $chatNavigationPath) {
+                    ChatListScreen(
+                        navigationPath: $chatNavigationPath,
+                        onProfileNavigate: {
+                            isInProfileFromChat = true
+                        },
+                        onChatNavigate: {
+                            isInProfileFromChat = false
+                            isInChatScreen = true
+                        },
+                        onShowLogin: {
+                            showLoginSheet = true
+                        },
+                        onShowToast: { message, isError in
+                            toastMessage = message
+                            toastType = isError ? .error : .success
+                            showToast = true
+                            let delay = isError ? 5.0 : 2.0
+                            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                                withAnimation { showToast = false }
+                            }
+                        }
+                    )
+                }
+                .desktopBackNavigation(path: $chatNavigationPath)
+                .onChange(of: chatNavigationPath.count) { _, count in
+                    if count == 0 {
+                        // Reset all flags when back at root
+                        isInChatScreen = false
+                        isInProfileFromChat = false
+                    } else if !isInProfileFromChat {
+                        // If count > 0 and we haven't explicitly set profile flag, assume it's ChatScreen
+                        isInChatScreen = true
+                    }
+                    // If isInProfileFromChat is true, keep tab bar visible (isInChatScreen stays false)
+                }
+            } else if selectedTab == 4 {
+                #if targetEnvironment(macCatalyst)
+                NavigationStack(path: $profileNavigationPath) {
+                    ProfileView(user: hproseInstance.appUser, onLogout: { selectedTab = 0 },
+                        navigationPath: $profileNavigationPath,
+                        onShowLogin: { showLoginSheet = true }, onShowToast: showDesktopToast)
+                    .appNavigationDestinations(path: $profileNavigationPath,
+                        onShowLogin: { showLoginSheet = true }, onShowToast: showDesktopToast)
+                }
+                .desktopBackNavigation(path: $profileNavigationPath)
+                #endif
+            } else if selectedTab == 3 {
+                SearchScreen(
+                    focusRequest: searchFocusRequest,
+                    onShowLogin: {
+                        showLoginSheet = true
+                    },
+                    onShowToast: { message, isError in
+                        toastMessage = message
+                        toastType = isError ? .error : .success
+                        showToast = true
+                        let delay = isError ? 5.0 : 2.0
+                        DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                            withAnimation { showToast = false }
+                        }
+                    }
+                )
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(XTheme.backgroundColor)
+
+    }
+
+    private func presentComposer() {
+        if hproseInstance.appUser.isGuest {
+            showLoginSheet = true
+            return
+        }
+        // Check if user has no valid cloudDrivePort and has reached tweet limit
+        let cloudDrivePort = hproseInstance.appUser.cloudDrivePort
+        let tweetCount = hproseInstance.appUser.tweetCount ?? 0
+
+        print("DEBUG: [Tweet Limit Check] cloudDrivePort: \(cloudDrivePort), tweetCount: \(tweetCount)")
+
+        if (cloudDrivePort <= 0) && (tweetCount >= 5) {
+            print("DEBUG: [Tweet Limit Check] ❌ LIMIT REACHED - Showing alert")
+            showCloudDriveLimitAlert = true
+        } else {
+            print("DEBUG: [Tweet Limit Check] ✅ ALLOWED - cloudDrivePort: \(cloudDrivePort > 0 ? "valid" : "invalid"), tweetCount: \(tweetCount)/5")
+            showComposeSheet = true
+        }
+    }
+
+
+    #if targetEnvironment(macCatalyst)
+
+    private func configureDesktopActions() {
+        desktopActions.home = { navigateDesktop(to: 0) }
+        desktopActions.chats = { navigateDesktop(to: 1) }
+        desktopActions.search = { navigateDesktop(to: 3) }
+        desktopActions.profile = { navigateDesktop(to: 4) }
+        desktopActions.compose = presentComposer
+        desktopActions.settings = { showDesktopSettings = true }
+        desktopActions.toggleSidebar = { isSidebarCompact.toggle() }
+        desktopActions.pageUp = { [weak desktopActions] in desktopActions?.scrollPage(-1) }
+        desktopActions.pageDown = { [weak desktopActions] in desktopActions?.scrollPage(1) }
+    }
+
+    private var desktopLayout: some View {
+        HStack(spacing: 0) {
+            if isSidebarCompact {
+                desktopIconSidebar
+                    .frame(width: 64)
+                Divider()
+            }
+            NavigationSplitView(columnVisibility: Binding(
+                get: { isSidebarCompact ? .detailOnly : .all },
+                set: { isSidebarCompact = $0 == .detailOnly }
+            )) {
+                VStack(spacing: 0) {
+                    List(selection: Binding<Int?>(get: { selectedTab }, set: { value in
+                        if let value { navigateDesktop(to: value) }
+                    })) {
+                        Section("Tweetd") {
+                            Label("Home", systemImage: "house").tag(0)
+                            Label("Chats", systemImage: "bubble.left.and.bubble.right")
+                                .badge(chatSessionManager.unreadMessageCount).tag(1)
+                            Label("Search", systemImage: "magnifyingglass").tag(3)
+                            Label("Profile", systemImage: "person.crop.circle").tag(4)
+                        }
+                    }
+                    .listStyle(.sidebar)
+                    VStack(spacing: 16) {
+                        Button(action: presentComposer) {
+                            Label("New Tweet", systemImage: "square.and.pencil")
+                                .frame(maxWidth: .infinity)
+                        }
+                        .buttonStyle(.borderedProminent)
+                        .controlSize(.large)
+                        Divider()
+                        HStack(spacing: 10) {
+                            Button { navigateDesktop(to: 4) } label: {
+                                HStack(spacing: 10) {
+                                    Avatar(user: hproseInstance.appUser, size: 32)
+                                    VStack(alignment: .leading, spacing: 2) {
+                                        Text(hproseInstance.appUser.isGuest ? "Login" : (hproseInstance.appUser.name ?? "Profile"))
+                                            .font(.subheadline.weight(.semibold)).lineLimit(1)
+                                        if let username = hproseInstance.appUser.username {
+                                            Text("@" + username).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                        }
+                                    }
+                                }
+                            }
+                            .buttonStyle(.plain)
+                            Spacer(minLength: 0)
+                            Button { showDesktopSettings = true } label: {
+                                Image(systemName: "gearshape")
+                            }
+                            .buttonStyle(.borderless)
+                            .help("Settings")
+                            .accessibilityLabel("Settings")
+                        }
+                    }
+                    .padding(16)
+                }
+                .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
+                .toolbar(.hidden, for: .navigationBar)
+            } detail: {
+                primaryContent
+                    .frame(maxWidth: 780)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    .background(Color(uiColor: .secondarySystemBackground))
+                    .background(MacToolbarAttachment(actions: desktopActions))
+            }
+            .navigationSplitViewStyle(.balanced)
+        }
+    }
+
+    private var desktopIconSidebar: some View {
+        VStack(spacing: 8) {
+            Image("tweet_icon")
+                .resizable().scaledToFit()
+                .frame(width: 28, height: 28)
+                .clipShape(Circle())
+                .padding(.vertical, 12)
+            desktopSidebarIcon("Home", symbol: "house", tab: 0)
+            desktopSidebarIcon("Chats", symbol: "bubble.left.and.bubble.right", tab: 1)
+                .overlay(alignment: .topTrailing) {
+                    BadgeView(count: chatSessionManager.unreadMessageCount)
+                        .allowsHitTesting(false)
+                }
+            desktopSidebarIcon("Search", symbol: "magnifyingglass", tab: 3)
+            desktopSidebarIcon("Profile", symbol: "person.crop.circle", tab: 4)
+            Spacer(minLength: 16)
+            Button(action: presentComposer) {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 18))
+                    .frame(width: 28, height: 30)
+            }
+            .buttonStyle(.borderedProminent)
+            .help("New Tweet")
+            .accessibilityLabel("New Tweet")
+            Divider().padding(.horizontal, 12).padding(.vertical, 8)
+            Button { navigateDesktop(to: 4) } label: {
+                Avatar(user: hproseInstance.appUser, size: 32)
+            }
+            .buttonStyle(.plain)
+            .help(hproseInstance.appUser.isGuest ? "Login" : (hproseInstance.appUser.name ?? "Profile"))
+            .accessibilityLabel(hproseInstance.appUser.isGuest ? "Login" : "Profile")
+            Button { showDesktopSettings = true } label: {
+                Image(systemName: "gearshape").frame(width: 44, height: 40)
+            }
+            .buttonStyle(.plain)
+            .help("Settings")
+            .accessibilityLabel("Settings")
+        }
+        .frame(maxHeight: .infinity)
+        .background(Color(uiColor: .secondarySystemBackground))
+    }
+
+    private func desktopSidebarIcon(_ title: LocalizedStringKey, symbol: String, tab: Int) -> some View {
+        Button { navigateDesktop(to: tab) } label: {
+            Image(systemName: symbol)
+                .font(.system(size: 20))
+                .frame(width: 44, height: 44)
+                .foregroundStyle(selectedTab == tab ? XTheme.accentColor : XTheme.secondaryTextColor)
+                .background {
+                    if selectedTab == tab {
+                        RoundedRectangle(cornerRadius: 10).fill(XTheme.accentColor.opacity(0.12))
+                    }
+                }
+        }
+        .buttonStyle(.plain)
+        .help(Text(title))
+        .accessibilityLabel(Text(title))
+        .accessibilityAddTraits(selectedTab == tab ? .isSelected : [])
+    }
+
+    private func navigateDesktop(to tab: Int) {
+        if (tab == 1 || tab == 4), hproseInstance.appUser.isGuest {
+            showLoginSheet = true
+            return
+        }
+        if tab == 0, selectedTab == 0 {
+            if !navigationPath.isEmpty { navigationPath.removeLast(navigationPath.count) }
+            else { NotificationCenter.default.post(name: .scrollToTop, object: nil) }
+        }
+        selectedTab = tab
+        if tab == 3 { searchFocusRequest += 1 }
+    }
+
+    private func showDesktopToast(_ message: String, _ isError: Bool) {
+        toastMessage = message
+        toastType = isError ? .error : .success
+        showToast = true
+        DispatchQueue.main.asyncAfter(deadline: .now() + (isError ? 5 : 2)) {
+            withAnimation { showToast = false }
+        }
+    }
+    #endif
+
     // MARK: - Notification Observer Management
 
     private var shouldShowMainFeedNewTweetsBanner: Bool {

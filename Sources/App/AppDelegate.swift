@@ -388,6 +388,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
     }
 
     private static func refreshSupportedInterfaceOrientations(preferredOrientation: UIInterfaceOrientationMask) {
+        #if !targetEnvironment(macCatalyst)
         DispatchQueue.main.async {
             UIApplication.shared.connectedScenes
                 .compactMap { $0 as? UIWindowScene }
@@ -400,6 +401,7 @@ class AppDelegate: NSObject, UIApplicationDelegate {
                     windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: preferredOrientation))
                 }
         }
+        #endif
     }
     
     // MARK: - Background Task Registration

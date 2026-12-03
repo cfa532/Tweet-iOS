@@ -1,0 +1,309 @@
+import SwiftUI
+
+// The same refresh/recovery action is presented as a desktop command on Mac and
+// a pull gesture on iOS. Focused scene values keep commands in the active window.
+extension View {
+    @ViewBuilder
+    func appRefreshable(action: @escaping @MainActor () async -> Void) -> some View {
+        #if targetEnvironment(macCatalyst)
+        modifier(MacRefreshModifier(action: action))
+        #else
+        refreshable(action: action)
+        #endif
+    }
+
+    @ViewBuilder
+    func desktopBackNavigation(path: Binding<NavigationPath>) -> some View {
+        #if targetEnvironment(macCatalyst)
+        modifier(MacBackNavigationModifier(path: path))
+        #else
+        self
+        #endif
+    }
+}
+
+#if targetEnvironment(macCatalyst)
+import UIKit
+
+// Stable objects are essential here: fresh closures in focused values on each
+// render continuously invalidate SwiftUI's focus graph and can stall the UI.
+@MainActor
+final class MacWindowActions: ObservableObject {
+    @Published var title = "Home"
+    var home: () -> Void = {}
+    var chats: () -> Void = {}
+    var search: () -> Void = {}
+    var profile: () -> Void = {}
+    var compose: () -> Void = {}
+    var settings: () -> Void = {}
+    var toggleSidebar: () -> Void = {}
+    var pageUp: () -> Void = {}
+    var pageDown: () -> Void = {}
+    weak var scrollAnchor: UIView?
+
+    func scrollPage(_ direction: CGFloat) {
+        if let scrollAnchor { MacPageScrolling.page(from: scrollAnchor, direction: direction) }
+    }
+
+    // Registered callbacks capture the window's view state; release those
+    // captures when the root disappears so a closed window can be deallocated.
+    func disconnect() {
+        home = {}; chats = {}; search = {}; profile = {}
+        compose = {}; settings = {}; toggleSidebar = {}
+        pageUp = {}; pageDown = {}
+    }
+}
+
+@MainActor
+final class MacBackAction: ObservableObject {
+    @Published var isEnabled = false
+    var perform: () -> Void = {}
+}
+
+@MainActor
+final class MacRefreshAction: ObservableObject {
+    @Published private(set) var isRefreshing = false
+    private let operation: @MainActor () async -> Void
+
+    init(operation: @escaping @MainActor () async -> Void) { self.operation = operation }
+
+    func perform() async {
+        guard !isRefreshing else { return }
+        isRefreshing = true
+        defer { isRefreshing = false }
+        await operation()
+    }
+}
+
+private struct MacBackNavigationModifier: ViewModifier {
+    @Binding var path: NavigationPath
+    @StateObject private var action = MacBackAction()
+
+    func body(content: Content) -> some View {
+        content.focusedSceneObject(action)
+            .onAppear {
+                let navigationPath = $path
+                action.perform = { navigationPath.wrappedValue.removeLast() }
+                action.isEnabled = !path.isEmpty
+            }
+            .onChange(of: path.count) { _, count in action.isEnabled = count > 0 }
+    }
+}
+
+private struct MacRefreshModifier: ViewModifier {
+    @StateObject private var action: MacRefreshAction
+
+    init(action: @escaping @MainActor () async -> Void) {
+        _action = StateObject(wrappedValue: MacRefreshAction(operation: action))
+    }
+
+    func body(content: Content) -> some View { content.focusedSceneObject(action) }
+}
+
+struct MacAppCommands: Commands {
+    @FocusedObject private var actions: MacWindowActions?
+    @FocusedObject private var back: MacBackAction?
+    @FocusedObject private var refresh: MacRefreshAction?
+
+    var body: some Commands {
+        CommandGroup(replacing: .newItem) {
+            Button("New Tweet") { actions?.compose() }
+                .keyboardShortcut("n")
+                .disabled(actions == nil)
+        }
+        CommandGroup(replacing: .appSettings) {
+            Button("Settings…") { actions?.settings() }
+                .keyboardShortcut(",")
+                .disabled(actions == nil)
+        }
+        CommandMenu("Navigate") {
+            Button("Back") { back?.perform() }
+                .keyboardShortcut("[")
+                .disabled(back?.isEnabled != true)
+            Divider()
+            Button("Home") { actions?.home() }.keyboardShortcut("1")
+            Button("Chats") { actions?.chats() }.keyboardShortcut("2")
+            Button("Search") { actions?.search() }.keyboardShortcut("f")
+            Button("Profile") { actions?.profile() }.keyboardShortcut("4")
+            Divider()
+            Button("Refresh") { Task { await refresh?.perform() } }
+                .keyboardShortcut("r")
+                .disabled(refresh == nil || refresh?.isRefreshing == true)
+            Divider()
+            Button("Page Up") { actions?.pageUp() }
+                .keyboardShortcut(.pageUp, modifiers: [])
+                .disabled(actions == nil)
+            Button("Page Down") { actions?.pageDown() }
+                .keyboardShortcut(.pageDown, modifiers: [])
+                .disabled(actions == nil)
+            Divider()
+            Button("Toggle Sidebar Labels") { actions?.toggleSidebar() }
+                .keyboardShortcut("s", modifiers: [.command, .option])
+        }
+    }
+}
+
+// Observe the visible screen's command objects separately from the root shell.
+struct MacToolbarAttachment: View {
+    @ObservedObject var actions: MacWindowActions
+    @FocusedObject private var back: MacBackAction?
+    @FocusedObject private var refresh: MacRefreshAction?
+
+    var body: some View {
+        MacWindowToolbar(actions: actions, back: back, refresh: refresh)
+    }
+}
+
+@MainActor
+protocol MacPageScrollDelegate: AnyObject {
+    func scrollPage(_ direction: CGFloat)
+}
+
+@MainActor
+enum MacPageScrolling {
+    static func page(from anchor: UIView, direction: CGFloat) {
+        guard let scene = anchor.window?.windowScene,
+              let window = scene.windows.first(where: \.isKeyWindow) else { return }
+        // The anchor occupies the content pane, excluding the sidebar. A sheet
+        // uses its own key window and scroll area instead of the covered page.
+        let area = window === anchor.window ? anchor.convert(anchor.bounds, to: window) : window.bounds
+        var target: UIScrollView?
+        var largestArea: CGFloat = 0
+        func visit(_ view: UIView) {
+            guard !view.isHidden, view.alpha > 0 else { return }
+            if let scroll = view as? UIScrollView, scroll.isScrollEnabled {
+                let visible = scroll.convert(scroll.bounds, to: window).intersection(area)
+                let inset = scroll.adjustedContentInset
+                let canScroll = scroll.contentSize.height + inset.top + inset.bottom > scroll.bounds.height
+                if canScroll, !visible.isNull {
+                    let size = visible.width * visible.height
+                    if size > largestArea {
+                        target = scroll
+                        largestArea = size
+                    }
+                }
+            }
+            view.subviews.forEach(visit)
+        }
+        visit(window)
+        guard let target else { return }
+        if let delegate = target.delegate as? MacPageScrollDelegate {
+            delegate.scrollPage(direction)
+        } else {
+            scroll(target, direction: direction)
+        }
+    }
+
+    static func scroll(_ scrollView: UIScrollView, direction: CGFloat) {
+        let inset = scrollView.adjustedContentInset
+        let pageHeight = max(1, scrollView.bounds.height - inset.top - inset.bottom - 40)
+        let top = -inset.top
+        let bottom = max(top, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
+        let target = min(bottom, max(top, scrollView.contentOffset.y + direction * pageHeight))
+        // Page keys jump by a viewport with a small overlap; wheel input retains
+        // UIKit's native continuous scrolling and momentum.
+        scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
+    }
+}
+
+/// Catalyst's title-bar toolbar, rather than another navigation bar inside the
+/// content. Its actions are updated from the current window's SwiftUI state.
+struct MacWindowToolbar: UIViewRepresentable {
+    let actions: MacWindowActions
+    let back: MacBackAction?
+    let refresh: MacRefreshAction?
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.coordinator = context.coordinator
+        actions.scrollAnchor = view
+        return view
+    }
+    func updateUIView(_ view: HostView, context: Context) {
+        context.coordinator.configuration = self
+        context.coordinator.update()
+    }
+
+    final class HostView: UIView {
+        var coordinator: Coordinator?
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if let scene = window?.windowScene { coordinator?.attach(to: scene) }
+        }
+    }
+
+    @MainActor
+    final class Coordinator: NSObject, @preconcurrency NSToolbarDelegate {
+        var configuration: MacWindowToolbar
+        private weak var scene: UIWindowScene?
+        private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
+        private let sidebarID = NSToolbarItem.Identifier("Tweet.sidebar")
+        private let backID = NSToolbarItem.Identifier("Tweet.back")
+        private let refreshID = NSToolbarItem.Identifier("Tweet.refresh")
+        private let searchID = NSToolbarItem.Identifier("Tweet.search")
+        private let composeID = NSToolbarItem.Identifier("Tweet.compose")
+
+        init(_ configuration: MacWindowToolbar) { self.configuration = configuration }
+
+        func attach(to scene: UIWindowScene) {
+            guard self.scene !== scene else { return }
+            self.scene = scene
+            let toolbar = NSToolbar(identifier: "Tweet.main")
+            toolbar.delegate = self
+            toolbar.displayMode = .iconOnly
+            toolbar.allowsUserCustomization = true
+            scene.titlebar?.toolbar = toolbar
+            scene.titlebar?.toolbarStyle = .unified
+            scene.titlebar?.separatorStyle = .line
+            update()
+        }
+
+        func update() {
+            if scene?.title != configuration.actions.title {
+                scene?.title = configuration.actions.title
+            }
+            items[backID]?.isEnabled = configuration.back?.isEnabled == true
+            items[refreshID]?.isEnabled = configuration.refresh != nil && configuration.refresh?.isRefreshing != true
+        }
+
+        func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            [sidebarID, backID, .flexibleSpace, refreshID, searchID, composeID]
+        }
+        func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
+            [sidebarID, backID, .flexibleSpace, refreshID, searchID, composeID]
+        }
+        func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
+                     willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
+            let label: String
+            let symbol: String
+            let action: Selector
+            switch id {
+            case sidebarID: (label, symbol, action) = ("Toggle Sidebar Labels", "sidebar.left", #selector(toggleSidebar))
+            case backID: (label, symbol, action) = ("Back", "chevron.left", #selector(goBack))
+            case refreshID: (label, symbol, action) = ("Refresh", "arrow.clockwise", #selector(refreshContent))
+            case searchID: (label, symbol, action) = ("Search", "magnifyingglass", #selector(search))
+            case composeID: (label, symbol, action) = ("New Tweet", "square.and.pencil", #selector(compose))
+            default: return nil
+            }
+            let button = UIBarButtonItem(image: UIImage(systemName: symbol), style: .plain, target: self, action: action)
+            button.accessibilityLabel = NSLocalizedString(label, comment: "Mac toolbar action")
+            let item = NSToolbarItem(itemIdentifier: id, barButtonItem: button)
+            item.label = NSLocalizedString(label, comment: "Mac toolbar action")
+            item.toolTip = item.label
+            // Enablement is owned by the visible SwiftUI navigation/recovery action.
+            item.autovalidates = false
+            if id == backID { item.isEnabled = configuration.back?.isEnabled == true }
+            if id == refreshID { item.isEnabled = configuration.refresh != nil && configuration.refresh?.isRefreshing != true }
+            items[id] = item
+            return item
+        }
+
+        @objc private func toggleSidebar() { configuration.actions.toggleSidebar() }
+        @objc private func goBack() { configuration.back?.perform() }
+        @objc private func search() { configuration.actions.search() }
+        @objc private func compose() { configuration.actions.compose() }
+        @objc private func refreshContent() { Task { await configuration.refresh?.perform() } }
+    }
+}
+#endif

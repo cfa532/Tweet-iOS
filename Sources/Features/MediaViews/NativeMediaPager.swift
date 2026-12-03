@@ -33,7 +33,15 @@ struct NativeMediaPager<Page: View>: UIViewControllerRepresentable {
 final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollViewDelegate {
     private let count: Int
     private let paging = BrowserPagingScrollView()
-    private let pageControl = UIPageControl()
+    #if targetEnvironment(macCatalyst)
+    private let pageControl: UIPageControl? = nil
+    private let pageNavigation = UIStackView()
+    private let previousPage = UIButton(type: .system)
+    private let nextPage = UIButton(type: .system)
+    private let pageLabel = UILabel()
+    #else
+    private let pageControl: UIPageControl? = UIPageControl()
+    #endif
     private var pages: [Int: UIHostingController<Page>] = [:]
     private var current: Int
     private var destination: Int
@@ -72,12 +80,32 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
             return true
         }
         view.addSubview(paging)
-        pageControl.numberOfPages = count
-        pageControl.currentPage = current
-        pageControl.hidesForSinglePage = true
-        pageControl.backgroundStyle = .prominent
-        pageControl.addTarget(self, action: #selector(selectPage), for: .valueChanged)
-        view.addSubview(pageControl)
+        pageControl?.numberOfPages = count
+        pageControl?.currentPage = current
+        pageControl?.hidesForSinglePage = true
+        pageControl?.backgroundStyle = .prominent
+        pageControl?.addTarget(self, action: #selector(selectPage), for: .valueChanged)
+        if let pageControl { view.addSubview(pageControl) }
+        #if targetEnvironment(macCatalyst)
+        previousPage.setImage(UIImage(systemName: "chevron.left"), for: .normal)
+        nextPage.setImage(UIImage(systemName: "chevron.right"), for: .normal)
+        previousPage.accessibilityLabel = NSLocalizedString("Previous", comment: "Previous media")
+        nextPage.accessibilityLabel = NSLocalizedString("Next", comment: "Next media")
+        previousPage.addTarget(self, action: #selector(selectPreviousPage), for: .touchUpInside)
+        nextPage.addTarget(self, action: #selector(selectNextPage), for: .touchUpInside)
+        pageLabel.textColor = .white
+        pageLabel.font = .monospacedDigitSystemFont(ofSize: 13, weight: .medium)
+        pageNavigation.spacing = 20
+        pageNavigation.alignment = .center
+        pageNavigation.backgroundColor = UIColor.black.withAlphaComponent(0.65)
+        pageNavigation.layer.cornerRadius = 18
+        pageNavigation.isLayoutMarginsRelativeArrangement = true
+        pageNavigation.layoutMargins = UIEdgeInsets(top: 8, left: 16, bottom: 8, right: 16)
+        [previousPage, pageLabel, nextPage].forEach(pageNavigation.addArrangedSubview)
+        pageNavigation.isHidden = count < 2
+        view.addSubview(pageNavigation)
+        updatePageNavigation()
+        #endif
         retainPages(around: current)
     }
 
@@ -88,16 +116,24 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
         pageSize = view.bounds.size
         paging.contentSize = CGSize(width: pageSize.width * CGFloat(count), height: pageSize.height)
         layoutPages()
-        let controlSize = pageControl.sizeThatFits(pageSize)
-        pageControl.frame = CGRect(
-            x: (pageSize.width - controlSize.width) / 2,
-            y: pageSize.height - view.safeAreaInsets.bottom - controlSize.height - 8,
-            width: controlSize.width, height: controlSize.height
-        )
+        if let pageControl {
+            let controlSize = pageControl.sizeThatFits(pageSize)
+            pageControl.frame = CGRect(
+                x: (pageSize.width - controlSize.width) / 2,
+                y: pageSize.height - view.safeAreaInsets.bottom - controlSize.height - 8,
+                width: controlSize.width, height: controlSize.height
+            )
+        }
+        #if targetEnvironment(macCatalyst)
+        let navigationSize = pageNavigation.systemLayoutSizeFitting(UIView.layoutFittingCompressedSize)
+        pageNavigation.frame = CGRect(x: (pageSize.width - navigationSize.width) / 2,
+            y: pageSize.height - view.safeAreaInsets.bottom - navigationSize.height - 16,
+            width: navigationSize.width, height: navigationSize.height)
+        #endif
         if resized {
             paging.setContentOffset(CGPoint(x: CGFloat(current) * pageSize.width, y: 0), animated: false)
             destination = current
-            pageControl.isEnabled = true
+            pageControl?.isEnabled = true
         }
     }
 
@@ -109,10 +145,13 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
         retainPages(around: index, retaining: current)
         if !animated || pageSize.width == 0 {
             current = index
-            pageControl.currentPage = index
+            pageControl?.currentPage = index
+            #if targetEnvironment(macCatalyst)
+            updatePageNavigation()
+            #endif
             retainPages(around: index)
         }
-        pageControl.isEnabled = !animated || pageSize.width == 0
+        pageControl?.isEnabled = !animated || pageSize.width == 0
         paging.setContentOffset(CGPoint(x: CGFloat(index) * pageSize.width, y: 0), animated: animated && pageSize.width > 0)
     }
 
@@ -148,11 +187,23 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
         }
     }
 
-    @objc private func selectPage() { selected(pageControl.currentPage) }
+    @objc private func selectPage() {
+        if let pageControl { selected(pageControl.currentPage) }
+    }
+
+    #if targetEnvironment(macCatalyst)
+    @objc private func selectPreviousPage() { selected(max(0, current - 1)) }
+    @objc private func selectNextPage() { selected(min(count - 1, current + 1)) }
+    private func updatePageNavigation() {
+        pageLabel.text = "\(current + 1) / \(count)"
+        previousPage.isEnabled = current > 0
+        nextPage.isEnabled = current + 1 < count
+    }
+    #endif
 
     func scrollViewWillBeginDragging(_ scrollView: UIScrollView) {
         destination = current
-        pageControl.isEnabled = false
+        pageControl?.isEnabled = false
     }
 
     func scrollViewWillEndDragging(_ scrollView: UIScrollView, withVelocity velocity: CGPoint, targetContentOffset: UnsafeMutablePointer<CGPoint>) {
@@ -172,8 +223,11 @@ final class NativeMediaPagingController<Page: View>: UIViewController, UIScrollV
         guard pageSize.width > 0, count > 0 else { return }
         current = min(count - 1, max(0, Int((paging.contentOffset.x / pageSize.width).rounded())))
         destination = current
-        pageControl.currentPage = current
-        pageControl.isEnabled = true
+        pageControl?.currentPage = current
+        pageControl?.isEnabled = true
+        #if targetEnvironment(macCatalyst)
+        updatePageNavigation()
+        #endif
         retainPages(around: current)
         selected(current)
     }

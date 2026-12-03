@@ -108,7 +108,9 @@ class ThemeManager: ObservableObject {
         UIView.appearance().tintColor = XTheme.accent
         UITableView.appearance().backgroundColor = XTheme.background
         UITableViewCell.appearance().backgroundColor = XTheme.background
+        #if !targetEnvironment(macCatalyst)
         UIRefreshControl.appearance().tintColor = XTheme.accent
+        #endif
         UISwitch.appearance().onTintColor = XTheme.accent
 
         let navigationAppearance = UINavigationBarAppearance()

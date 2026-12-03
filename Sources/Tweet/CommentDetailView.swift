@@ -158,7 +158,7 @@ struct CommentDetailView: View {
                     repliesListView
                 }
             }
-            .refreshable {
+            .appRefreshable {
                 await runCappedPullRefresh()
             }
             .background(Color(.systemBackground))

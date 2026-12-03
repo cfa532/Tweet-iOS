@@ -10,6 +10,7 @@ build_output.txt
 build/Logs/Build/LogStoreManifest.plist
 /build
 *.plist
+!Vendor/ffmpeg-kit-ios-min/Frameworks/**/Info.plist
 build/Logs/Build/LogStoreManifest.plist
 /build/Logs
 /DerivedData

@@ -823,6 +823,9 @@ struct TweetListView: View {
         .onChange(of: profileResyncedTweetsToken) { _, _ in
             applyProfileResyncedTweets(profileResyncedTweets)
         }
+        #if targetEnvironment(macCatalyst)
+        .appRefreshable { await refreshTweetsFromUserPull() }
+        #endif
         .navigationTitle(title)
         .navigationBarTitleDisplayMode(.inline)
         .onAppear {

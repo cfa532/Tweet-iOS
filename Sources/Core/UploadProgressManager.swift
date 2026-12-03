@@ -146,9 +146,12 @@ final class UploadProgressManager: ObservableObject {
             background.finish(success: currentStage == .completed)
             canContinueInBackground = false
             isProcessingVideo = false
-            // A new background job cannot be requested without a foreground
-            // user action. Saved queued posts remain available for Retry.
-            if Task.isCancelled || UIApplication.shared.applicationState == .background { break }
+            if Task.isCancelled { break }
+            #if !targetEnvironment(macCatalyst)
+            // iOS requires another foreground action to request a background job.
+            // Mac uploads run normally while the window is in the background.
+            if UIApplication.shared.applicationState == .background { break }
+            #endif
         }
 
         // A paused worker must also finish any editor that was waiting in the
@@ -232,6 +235,15 @@ final class UploadProgressManager: ObservableObject {
 /// publication succeeded; the pending checkpoint records what remains uncertain.
 @MainActor
 private final class UploadBackgroundExecution {
+    #if targetEnvironment(macCatalyst)
+    // Desktop processes do not need an iOS continued-processing task grant.
+    var didStart: (() -> Void)?
+    var didExpire: (() -> Void)?
+
+    func request(title: String, message: String) { didStart?() }
+    func update(fraction: Double, message: String) {}
+    func finish(success: Bool) {}
+    #else
     private final class Completion { var success = false }
     private var identifier: String?
     private var completion: Completion?
@@ -312,4 +324,5 @@ private final class UploadBackgroundExecution {
             BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: requested)
         }
     }
+    #endif
 }

@@ -511,7 +511,7 @@
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 			shellPath = /bin/sh;
-			shellScript = "set -e\n\nif [ -z \"${PODS_ROOT:-}\" ] || [ -z \"${PODS_XCFRAMEWORKS_BUILD_DIR:-}\" ]; then\n  echo \"error: PODS_ROOT or PODS_XCFRAMEWORKS_BUILD_DIR is not set\"\n  exit 1\nfi\n\ncase \"${EFFECTIVE_PLATFORM_NAME:-${PLATFORM_NAME:-}}\" in\n  *simulator*) SLICE=\"ios-arm64_x86_64-simulator\" ;;\n  *) SLICE=\"ios-arm64\" ;;\nesac\n\nSOURCE_ROOT=\"${PODS_ROOT}/../Vendor/ffmpeg-kit-ios-min/Frameworks\"\nDESTINATION=\"${PODS_XCFRAMEWORKS_BUILD_DIR}/ffmpeg-kit-ios\"\nmkdir -p \"${DESTINATION}\"\n\ncopy_framework() {\n  NAME=\"$1\"\n  SOURCE=\"${SOURCE_ROOT}/${NAME}.xcframework/${SLICE}/${NAME}.framework\"\n  TARGET=\"${DESTINATION}/${NAME}.framework\"\n\n  if [ ! -d \"${SOURCE}\" ]; then\n    echo \"error: Missing ${SOURCE}\"\n    exit 1\n  fi\n\n  rm -rf \"${TARGET}\"\n  /bin/cp -R \"${SOURCE}\" \"${DESTINATION}/\"\n  echo \"Copied ${SOURCE} to ${TARGET}\"\n}\n\ncopy_framework ffmpegkit\ncopy_framework libavcodec\ncopy_framework libavdevice\ncopy_framework libavfilter\ncopy_framework libavformat\ncopy_framework libavutil\ncopy_framework libswresample\ncopy_framework libswscale\n";
+			shellScript = "set -e\n\nif [ -z \"${PODS_ROOT:-}\" ] || [ -z \"${PODS_XCFRAMEWORKS_BUILD_DIR:-}\" ]; then\n  echo \"error: PODS_ROOT or PODS_XCFRAMEWORKS_BUILD_DIR is not set\"\n  exit 1\nfi\n\ncase \"${EFFECTIVE_PLATFORM_NAME:-${PLATFORM_NAME:-}}\" in\n  *maccatalyst*) SLICE=\"ios-arm64_x86_64-maccatalyst\" ;;\n  *simulator*) SLICE=\"ios-arm64_x86_64-simulator\" ;;\n  *) SLICE=\"ios-arm64\" ;;\nesac\n\nSOURCE_ROOT=\"${PODS_ROOT}/../Vendor/ffmpeg-kit-ios-min/Frameworks\"\nDESTINATION=\"${PODS_XCFRAMEWORKS_BUILD_DIR}/ffmpeg-kit-ios\"\nmkdir -p \"${DESTINATION}\"\n\ncopy_framework() {\n  NAME=\"$1\"\n  SOURCE=\"${SOURCE_ROOT}/${NAME}.xcframework/${SLICE}/${NAME}.framework\"\n  TARGET=\"${DESTINATION}/${NAME}.framework\"\n\n  if [ ! -d \"${SOURCE}\" ]; then\n    echo \"error: Missing ${SOURCE}\"\n    exit 1\n  fi\n\n  rm -rf \"${TARGET}\"\n  /bin/cp -R \"${SOURCE}\" \"${DESTINATION}/\"\n  echo \"Copied ${SOURCE} to ${TARGET}\"\n}\n\ncopy_framework ffmpegkit\ncopy_framework libavcodec\ncopy_framework libavdevice\ncopy_framework libavfilter\ncopy_framework libavformat\ncopy_framework libavutil\ncopy_framework libswresample\ncopy_framework libswscale\n";
 			showEnvVarsInLog = 0;
 		};
 /* End PBXShellScriptBuildPhase section */
@@ -607,6 +607,7 @@
 				SEPARATE_STRIP = NO;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ";
 				SWIFT_INSTALL_OBJC_HEADER = YES;
 				SWIFT_VERSION = 6.0;
@@ -660,6 +661,7 @@
 				SEPARATE_STRIP = NO;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
 				VALID_ARCHS = "arm64 x86_64";
@@ -710,6 +712,7 @@
 				SEPARATE_STRIP = NO;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = "arm64 x86_64";
 				VERSIONING_SYSTEM = "apple-generic";
@@ -886,6 +889,7 @@
 				SEPARATE_STRIP = NO;
 				SKIP_INSTALL = YES;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				SWIFT_ACTIVE_COMPILATION_CONDITIONS = "$(inherited) ";
 				SWIFT_INSTALL_OBJC_HEADER = YES;
 				SWIFT_VERSION = 6.0;
@@ -920,6 +924,7 @@
 				SDKROOT = iphoneos;
 				SEPARATE_STRIP = NO;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALIDATE_PRODUCT = YES;
 				VALID_ARCHS = "arm64 x86_64";
@@ -950,6 +955,7 @@
 				SDKROOT = iphoneos;
 				SEPARATE_STRIP = NO;
 				STRIP_INSTALLED_PRODUCT = NO;
+				SUPPORTS_MACCATALYST = YES;
 				TARGETED_DEVICE_FAMILY = "1,2";
 				VALID_ARCHS = "arm64 x86_64";
 			};

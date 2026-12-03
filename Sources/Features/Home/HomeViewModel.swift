@@ -57,97 +57,13 @@ struct HomeView: View {
     }
 
     var body: some View {
-        // Tab Content
-        TabView(selection: $selectedTab) {
-            FollowingsTweetView(
-                onAvatarTap: { user in
-                    navigationPath.append(user)
-                    onNavigateToProfile?()
-                },
-                onTweetTap: { tweet in
-                    navigationPath.append(tweet)
-                },
-                onScroll: { offset, delta in
-                    handleScroll(offset: offset, delta: delta)
-                },
-                onShowLogin: onShowLogin,
-                onShowToast: onShowToast,
-                topContentInset: measuredHeaderHeight ?? 0
-            )
-            .background(XTheme.backgroundColor)
-            .tag(0)
-
-            RecommendedTweetView(onScroll: { offset, delta in
-                handleScroll(offset: offset, delta: delta)
-            })
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(XTheme.backgroundColor)
-            .tag(1)
+        Group {
+            #if targetEnvironment(macCatalyst)
+            desktopFeed
+            #else
+            mobileFeed
+            #endif
         }
-        .tabViewStyle(.page(indexDisplayMode: .never))
-        .padding(.leading, -4)
-        .background(XTheme.backgroundColor)
-        .ignoresSafeArea(.container, edges: .top)
-        // The header FLOATS over the feed; it is not a sibling above it in a stack.
-        //
-        // As a VStack sibling, collapsing it to height 0 moved the feed table's window
-        // origin up by the header's full height (89pt measured). UIKit does not adjust
-        // contentOffset for a frame move, so the whole 89pt landed on the content as
-        // extra motion: mid-drag the list ran at up to 2x the finger for ~0.27s and then
-        // snapped back to tracking it. The reveal direction was already being corrected
-        // for exactly this (the bar-appearance compensation in TweetTableViewController);
-        // the hide direction never was, which is why only scroll-down jumped.
-        //
-        // Now the table is full-bleed and keeps a CONSTANT contentInset.top equal to the
-        // header height (`topContentInset` below), so the header showing or hiding changes
-        // no geometry at all — the table's window origin measured 159 before and 70 after
-        // as a sibling, and a flat 159 as an overlay. Content simply flows under the
-        // collapsed header instead of being pushed by it.
-        //
-        // safeAreaInset was tried first and does NOT work here: SwiftUI lays a
-        // UIViewControllerRepresentable out inside the reduced safe area, so the table's
-        // frame moved exactly as it did in the VStack. The inset has to reach the table
-        // as a real UIScrollView contentInset, which is what topContentInset does.
-        .overlay(alignment: .top) {
-            // Header section
-            VStack(spacing: 0) {
-                AppHeaderView()
-                    .padding(.vertical, 8)
-                HStack(spacing: 0) {
-                    TabButton(title: LocalizedStringKey("Followings"), isSelected: selectedTab == 0) {
-                        withAnimation { selectedTab = 0 }
-                    }
-                    TabButton(title: LocalizedStringKey("Recommendation"), isSelected: selectedTab == 1) {
-                        withAnimation { selectedTab = 1 }
-                    }
-                }
-                .padding(.horizontal)
-                .padding(.top, 8)
-                .padding(.leading, -4)
-            }
-            .background(XTheme.backgroundColor)
-            .overlay(alignment: .bottom) {
-                Rectangle()
-                    .fill(XTheme.borderColor)
-                    .frame(height: 0.5)
-            }
-            .onGeometryChange(for: CGFloat.self) { proxy in
-                proxy.size.height
-            } action: { newHeight in
-                guard newHeight > 0 else { return }
-                measuredHeaderHeight = newHeight
-            }
-            // Translated, not collapsed. Collapsing the height is what used to relayout
-            // everything below it; sliding it up leaves the table's geometry untouched.
-            .offset(y: isNavigationVisible ? 0 : -(measuredHeaderHeight ?? 0))
-            .opacity(isNavigationVisible ? 1 : 0)
-            .allowsHitTesting(isNavigationVisible)
-        }
-        .padding(.top, 8) // Small top padding
-        .background(XTheme.backgroundColor)
-        .toolbar(.hidden, for: .navigationBar) // Hide the navigation bar (iOS 17+)
-        .toolbarBackground(.hidden, for: .navigationBar) // Hide navigation bar background
-        .navigationBarTitleDisplayMode(.inline) // Inline mode to minimize height
         .appNavigationDestinations(
             path: $navigationPath,
             onShowLogin: onShowLogin,
@@ -232,6 +148,132 @@ struct HomeView: View {
         }
     }
     
+    private var followingFeed: some View {
+        FollowingsTweetView(
+            onAvatarTap: { user in
+                navigationPath.append(user)
+                onNavigateToProfile?()
+            },
+            onTweetTap: { tweet in
+                navigationPath.append(tweet)
+            },
+            onScroll: { offset, delta in
+                handleScroll(offset: offset, delta: delta)
+            },
+            onShowLogin: onShowLogin,
+            onShowToast: onShowToast,
+            topContentInset: measuredHeaderHeight ?? 0
+        )
+
+    }
+
+    #if targetEnvironment(macCatalyst)
+    private var desktopFeed: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Text("Home").font(.title2.weight(.semibold))
+                Spacer()
+                Picker("Feed", selection: $selectedTab) {
+                    Text("Followings").tag(0)
+                    Text("Recommendation").tag(1)
+                }
+                .pickerStyle(.segmented)
+                .frame(width: 280)
+            }
+            .padding(.horizontal, 24)
+            .padding(.vertical, 16)
+            Divider()
+            if selectedTab == 0 {
+                followingFeed
+            } else {
+                RecommendedTweetView()
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+        }
+        .toolbar(.hidden, for: .navigationBar)
+    }
+    #else
+    private var mobileFeed: some View {
+        // Tab Content
+        TabView(selection: $selectedTab) {
+            followingFeed
+            .background(XTheme.backgroundColor)
+            .tag(0)
+
+            RecommendedTweetView(onScroll: { offset, delta in
+                handleScroll(offset: offset, delta: delta)
+            })
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(XTheme.backgroundColor)
+            .tag(1)
+        }
+        .tabViewStyle(.page(indexDisplayMode: .never))
+        .padding(.leading, -4)
+        .background(XTheme.backgroundColor)
+        .ignoresSafeArea(.container, edges: .top)
+        // The header FLOATS over the feed; it is not a sibling above it in a stack.
+        //
+        // As a VStack sibling, collapsing it to height 0 moved the feed table's window
+        // origin up by the header's full height (89pt measured). UIKit does not adjust
+        // contentOffset for a frame move, so the whole 89pt landed on the content as
+        // extra motion: mid-drag the list ran at up to 2x the finger for ~0.27s and then
+        // snapped back to tracking it. The reveal direction was already being corrected
+        // for exactly this (the bar-appearance compensation in TweetTableViewController);
+        // the hide direction never was, which is why only scroll-down jumped.
+        //
+        // Now the table is full-bleed and keeps a CONSTANT contentInset.top equal to the
+        // header height (`topContentInset` below), so the header showing or hiding changes
+        // no geometry at all — the table's window origin measured 159 before and 70 after
+        // as a sibling, and a flat 159 as an overlay. Content simply flows under the
+        // collapsed header instead of being pushed by it.
+        //
+        // safeAreaInset was tried first and does NOT work here: SwiftUI lays a
+        // UIViewControllerRepresentable out inside the reduced safe area, so the table's
+        // frame moved exactly as it did in the VStack. The inset has to reach the table
+        // as a real UIScrollView contentInset, which is what topContentInset does.
+        .overlay(alignment: .top) {
+            // Header section
+            VStack(spacing: 0) {
+                AppHeaderView()
+                    .padding(.vertical, 8)
+                HStack(spacing: 0) {
+                    TabButton(title: LocalizedStringKey("Followings"), isSelected: selectedTab == 0) {
+                        withAnimation { selectedTab = 0 }
+                    }
+                    TabButton(title: LocalizedStringKey("Recommendation"), isSelected: selectedTab == 1) {
+                        withAnimation { selectedTab = 1 }
+                    }
+                }
+                .padding(.horizontal)
+                .padding(.top, 8)
+                .padding(.leading, -4)
+            }
+            .background(XTheme.backgroundColor)
+            .overlay(alignment: .bottom) {
+                Rectangle()
+                    .fill(XTheme.borderColor)
+                    .frame(height: 0.5)
+            }
+            .onGeometryChange(for: CGFloat.self) { proxy in
+                proxy.size.height
+            } action: { newHeight in
+                guard newHeight > 0 else { return }
+                measuredHeaderHeight = newHeight
+            }
+            // Translated, not collapsed. Collapsing the height is what used to relayout
+            // everything below it; sliding it up leaves the table's geometry untouched.
+            .offset(y: isNavigationVisible ? 0 : -(measuredHeaderHeight ?? 0))
+            .opacity(isNavigationVisible ? 1 : 0)
+            .allowsHitTesting(isNavigationVisible)
+        }
+        .padding(.top, 8) // Small top padding
+        .background(XTheme.backgroundColor)
+        .toolbar(.hidden, for: .navigationBar) // Hide the navigation bar (iOS 17+)
+        .toolbarBackground(.hidden, for: .navigationBar) // Hide navigation bar background
+        .navigationBarTitleDisplayMode(.inline) // Inline mode to minimize height
+    }
+    #endif
+
     // MARK: - Scroll Handling
     @State private var lastSignificantDelta: CGFloat = 0
     @State private var lastNotificationTime: Date?
@@ -240,6 +282,7 @@ struct HomeView: View {
     private let visibilityChangeCooldown: TimeInterval = 0.35 // Cooldown after show/hide to prevent feedback loop
 
     private func handleScroll(offset: CGFloat, delta: CGFloat) {
+        #if !targetEnvironment(macCatalyst)
         // Cooldown after toolbar visibility change — the header resize animation
         // causes layout-induced contentOffset changes that would trigger the opposite
         // direction, creating a show/hide feedback loop.
@@ -286,6 +329,7 @@ struct HomeView: View {
             lastSignificantDelta = delta
             lastVisibilityChangeTime = Date()
         }
+        #endif
     }
     
     // Helper to post navigation visibility notification with throttling

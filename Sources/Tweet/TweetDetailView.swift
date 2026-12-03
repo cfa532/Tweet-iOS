@@ -1559,7 +1559,7 @@ struct TweetDetailView: View {
                     }
                 }
                 .coordinateSpace(name: "commentsScroll")
-                .refreshable {
+                .appRefreshable {
                     await runCappedPullRefresh()
                 }
                 .safeAreaInset(edge: .top, spacing: 0) {

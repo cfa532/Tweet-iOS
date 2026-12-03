@@ -33,6 +33,7 @@ post_install do |installer|
       # The legacy pod headers use quoted framework imports, which Xcode's
       # module verifier rejects. Preserve this setting when regenerating Pods.
       config.build_settings['ENABLE_MODULE_VERIFIER'] = 'NO'
+      config.build_settings['SUPPORTS_MACCATALYST'] = 'YES'
       
       # Ensure proper architecture settings - support both arm64 and x86_64 for simulator
       config.build_settings['ARCHS'] = '$(ARCHS_STANDARD)'
@@ -65,6 +66,7 @@ post_install do |installer|
       fi
 
       case "${EFFECTIVE_PLATFORM_NAME:-${PLATFORM_NAME:-}}" in
+        *maccatalyst*) SLICE="ios-arm64_x86_64-maccatalyst" ;;
         *simulator*) SLICE="ios-arm64_x86_64-simulator" ;;
         *) SLICE="ios-arm64" ;;
       esac

@@ -77,6 +77,7 @@ struct ProfileStatsView: View {
                 }
             }
         }
+        .buttonStyle(.plain)
         .padding(.vertical, 8)
         .padding(.leading, 24)
         .padding(.trailing, 20)

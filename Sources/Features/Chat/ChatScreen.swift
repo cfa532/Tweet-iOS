@@ -90,6 +90,7 @@ struct ChatScreen: View {
     
     var body: some View {
         mainContentView
+            .buttonStyle(.plain)
             .onTapGesture {
                 hideKeyboard()
             }
@@ -193,12 +194,24 @@ struct ChatScreen: View {
                     }
                 }
             )
-            messagesScrollView
+            GeometryReader { geometry in
+                messagesScrollView(attachmentWidth: attachmentWidth(for: geometry.size.width))
+            }
             messageInputView
         }
     }
     
-    private var messagesScrollView: some View {
+    // Size previews from the conversation viewport, not the Mac display. This
+    // keeps every nested image/video frame inside its message row when resized.
+    private func attachmentWidth(for conversationWidth: CGFloat) -> CGFloat {
+        #if targetEnvironment(macCatalyst)
+        min(conversationWidth * 0.6, 420)
+        #else
+        conversationWidth * 0.6
+        #endif
+    }
+
+    private func messagesScrollView(attachmentWidth: CGFloat) -> some View {
         let confirmedIds = Set(messages.map(\.id))
         let pending = pendingChatUploads.filter { !confirmedIds.contains($0.record.mid) }
         let localAttachments = pending.reduce(into: [String: HproseInstance.PendingTweetUpload.ItemData]()) {
@@ -267,6 +280,7 @@ struct ChatScreen: View {
 
                         ChatMessageView(
                             message: message,
+                            attachmentWidth: attachmentWidth,
                             pendingAttachment: localAttachments[message.id],
                             allMessages: displayedMessages,
                             currentIndex: index,
@@ -293,7 +307,7 @@ struct ChatScreen: View {
             }
             .defaultScrollAnchor(.bottom)
             .defaultScrollAnchor(.top, for: .alignment)
-            .refreshable {
+            .appRefreshable {
                 // Pulling down at the top loads older messages; after a failed
                 // server request it is also the retry.
                 isPullRefreshing = true

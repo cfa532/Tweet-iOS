@@ -7,6 +7,7 @@ if [ -z "${PODS_ROOT:-}" ] || [ -z "${PODS_XCFRAMEWORKS_BUILD_DIR:-}" ]; then
 fi
 
 case "${EFFECTIVE_PLATFORM_NAME:-${PLATFORM_NAME:-}}" in
+  *maccatalyst*) SLICE="ios-arm64_x86_64-maccatalyst" ;;
   *simulator*) SLICE="ios-arm64_x86_64-simulator" ;;
   *) SLICE="ios-arm64" ;;
 esac

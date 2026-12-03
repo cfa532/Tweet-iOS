@@ -81,6 +81,7 @@ struct ProfileHeaderView: View {
                     .padding(.leading, 8)
             }
         }
+        .buttonStyle(.plain)
         .padding(.top)
         .padding(.bottom, 4)
     }

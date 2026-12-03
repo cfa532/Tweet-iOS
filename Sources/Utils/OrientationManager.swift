@@ -25,8 +25,10 @@ final class OrientationManager: ObservableObject {
 // Extension to handle orientation in SwiftUI App lifecycle
 extension UIApplication {
     func setOrientation(_ orientation: UIInterfaceOrientation) {
+        #if !targetEnvironment(macCatalyst)
         if let windowScene = connectedScenes.first as? UIWindowScene {
             windowScene.requestGeometryUpdate(.iOS(interfaceOrientations: .portrait))
         }
+        #endif
     }
 } 
