@@ -686,6 +686,25 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         return await helper.buildShareItems(for: tweet, hproseInstance: hproseInstance)
     }
 
+    /// The dropdown-menu URL, shared by rich share text and macOS clipboard actions.
+    static func buildFeedMenuShareURL(tweet: Tweet, hproseInstance: HproseInstance, parentTweet: Tweet? = nil) -> String {
+        var domain = hproseInstance.backendDomainToShare.trimmingCharacters(in: .whitespacesAndNewlines)
+        if domain.isEmpty {
+            domain = AppConfig.shareDomain
+        }
+        if !domain.hasPrefix("http://") && !domain.hasPrefix("https://") {
+            domain = "http://" + domain
+        }
+        let commentParams = parentTweet.map { "?fromComment=true&parentTweetId=\($0.mid)&parentAuthorId=\($0.authorId)" } ?? ""
+        // Only the dtweet Worker serves path-based preview pages. Other
+        // Leither hosts retain their existing external fragment route.
+        if let host = URL(string: domain)?.host?.lowercased(),
+           ["dtweet.com", "www.dtweet.com", "dl.dtweet.com"].contains(host) {
+            return "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
+        }
+        return "\(domain)/#tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
+    }
+
     /// Build share text for a tweet.
     ///
     /// Share-URL policy (see DEEPLINKING.md):
@@ -725,22 +744,7 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
             // Keep IDs in the HTTP path so link-preview crawlers can request this tweet.
             urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
         case .webDomain:
-            // Domain delivered by the backend's check_upgrade
-            var domain = hproseInstance.backendDomainToShare.trimmingCharacters(in: .whitespacesAndNewlines)
-            if domain.isEmpty {
-                domain = AppConfig.shareDomain
-            }
-            if !domain.hasPrefix("http://") && !domain.hasPrefix("https://") {
-                domain = "http://" + domain
-            }
-            // Only the dtweet Worker serves path-based preview pages. Other
-            // Leither hosts retain their existing external fragment route.
-            if let host = URL(string: domain)?.host?.lowercased(),
-               ["dtweet.com", "www.dtweet.com", "dl.dtweet.com"].contains(host) {
-                urlText = "\(AppConfig.shareDomain)/tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
-            } else {
-                urlText = "\(domain)/#tweet/\(tweet.mid)/\(tweet.authorId)\(commentParams)"
-            }
+            urlText = buildFeedMenuShareURL(tweet: tweet, hproseInstance: hproseInstance, parentTweet: parentTweet)
         case .providerIP:
             // No share action selects this style today. The guard stays so any
             // future caller can only produce a validated public-IPv4 URL.

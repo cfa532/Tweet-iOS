@@ -2034,6 +2034,12 @@ struct TweetDetailView: View {
                     allowDeleteAll: false
                 ),
                 onShareTap: {
+                    #if targetEnvironment(macCatalyst)
+                    UIPasteboard.general.string = TweetActionBarView.buildFeedMenuShareURL(
+                        tweet: displayTweet,
+                        hproseInstance: hproseInstance
+                    )
+                    #else
                     Task {
                         // Same link as the feed tweet's dropdown menu: the
                         // check_upgrade domain (see DEEPLINKING.md).
@@ -2046,6 +2052,7 @@ struct TweetDetailView: View {
                             menuShareItems = ShareSheetData(items: items)
                         }
                     }
+                    #endif
                 },
                 onShowLogin: { showLoginSheet = true },
                 onFilterTap: { showMenuFilterSheet = true },

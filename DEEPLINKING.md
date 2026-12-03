@@ -301,6 +301,10 @@ JavaScript asset and the app will render an empty/error page.
 | Tweet action-bar share buttons | `https://dtweet.com/tweet/{mid}/{authorId}` | App-link URL with browser fallback and server-readable IDs for preview cards, in feed, detail, comment, media, and fullscreen contexts. |
 | Dropdown menu to share, feed and detail view alike | `https://{check_upgrade domain}/#tweet/{mid}/{authorId}` (currently `share.inoku.uk`, an app-link domain served by the dtweet Worker) | Retains the backend-controlled domain for other destinations. Selecting LINE uses the canonical HTTPS dtweet path URL above. When the domain is a dtweet gateway alias (or missing), all destinations use that canonical path URL. |
 
+On macOS (Mac Catalyst), the dropdown-menu Share action copies only this URL to
+the clipboard in both feed and detail views, without generating a preview or
+opening the share sheet.
+
 The provider-IP format —
 `http://{author public IPv4}/entry?aid={appIdHash}&ver=last#/tweet/{mid}/{authorId}`
 — is no longer selected by any share action. It remains implemented as the

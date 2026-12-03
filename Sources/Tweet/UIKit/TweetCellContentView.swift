@@ -1010,6 +1010,12 @@ class TweetCellContentView: UIView {
                 let shareTweet = Self.hasOwnContent(tweet)
                     ? tweet
                     : await self.resolveOriginalTweet(for: tweet, hproseInstance: hproseInstance)
+                #if targetEnvironment(macCatalyst)
+                UIPasteboard.general.string = TweetActionBarView.buildFeedMenuShareURL(
+                    tweet: shareTweet,
+                    hproseInstance: hproseInstance
+                )
+                #else
                 let items = await TweetActionBarView.buildFeedMenuShareItems(
                     tweet: shareTweet,
                     hproseInstance: hproseInstance
@@ -1024,6 +1030,7 @@ class TweetCellContentView: UIView {
                     popover.sourceRect = self.headerView.bounds
                 }
                 viewController.present(activityViewController, animated: true)
+                #endif
             }
         }
         actions.append(shareAction)
