@@ -240,6 +240,88 @@ protocol MacPageScrollDelegate: AnyObject {
 }
 
 @MainActor
+protocol MacMouseWheelScrollDelegate: AnyObject {
+    func mouseWheelScrollBegan()
+    func mouseWheelScrollEnded()
+}
+
+/// Handles discrete wheel input once per window. Continuous trackpad gestures and
+/// touch drags stay with UIKit; the wheel targets the scroll view under the pointer.
+@MainActor
+private final class MacMouseWheelScrolling: NSObject, UIGestureRecognizerDelegate {
+    private let pan = UIPanGestureRecognizer()
+    private weak var scrollView: UIScrollView?
+
+    override init() {
+        super.init()
+        pan.allowedScrollTypesMask = .discrete
+        pan.allowedTouchTypes = []
+        pan.delegate = self
+        pan.addTarget(self, action: #selector(scrollWheel(_:)))
+    }
+
+    func attach(to window: UIWindow) {
+        guard pan.view !== window else { return }
+        detach()
+        window.addGestureRecognizer(pan)
+    }
+
+    func detach() {
+        finishScrolling()
+        pan.view?.removeGestureRecognizer(pan)
+    }
+
+    func gestureRecognizerShouldBegin(_ gestureRecognizer: UIGestureRecognizer) -> Bool {
+        let translation = pan.translation(in: pan.view)
+        guard abs(translation.y) > abs(translation.x), let window = pan.view else { return false }
+        var candidate = window.hitTest(pan.location(in: window), with: nil)
+        while let view = candidate {
+            if let scroll = view as? UIScrollView,
+               scroll.isScrollEnabled, scroll.panGestureRecognizer.isEnabled {
+                let inset = scroll.adjustedContentInset
+                if scroll.contentSize.height + inset.top + inset.bottom > scroll.bounds.height {
+                    scrollView = scroll
+                    return true
+                }
+            }
+            candidate = view.superview
+        }
+        return false
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldBeRequiredToFailBy otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        // Wheel input must have one owner, rather than also scrolling at native speed.
+        guard let scroll = otherGestureRecognizer.view as? UIScrollView else { return false }
+        return otherGestureRecognizer === scroll.panGestureRecognizer
+    }
+
+    @objc private func scrollWheel(_ gesture: UIPanGestureRecognizer) {
+        guard let scrollView else { return }
+        switch gesture.state {
+        case .began:
+            scrollView.setContentOffset(scrollView.contentOffset, animated: false)
+            (scrollView.delegate as? MacMouseWheelScrollDelegate)?.mouseWheelScrollBegan()
+            fallthrough
+        case .changed:
+            let distance = -gesture.translation(in: scrollView).y * 2
+            gesture.setTranslation(.zero, in: scrollView)
+            MacPageScrolling.scroll(scrollView, by: distance)
+        case .ended, .cancelled, .failed:
+            finishScrolling()
+        default:
+            break
+        }
+    }
+
+    private func finishScrolling() {
+        let target = scrollView
+        scrollView = nil
+        (target?.delegate as? MacMouseWheelScrollDelegate)?.mouseWheelScrollEnded()
+    }
+}
+
+@MainActor
 enum MacPageScrolling {
     static func page(from anchor: UIView, direction: CGFloat) {
         guard let scene = anchor.window?.windowScene,
@@ -277,11 +359,14 @@ enum MacPageScrolling {
     static func scroll(_ scrollView: UIScrollView, direction: CGFloat) {
         let inset = scrollView.adjustedContentInset
         let pageHeight = max(1, scrollView.bounds.height - inset.top - inset.bottom - 40)
+        scroll(scrollView, by: direction * pageHeight)
+    }
+
+    static func scroll(_ scrollView: UIScrollView, by distance: CGFloat) {
+        let inset = scrollView.adjustedContentInset
         let top = -inset.top
         let bottom = max(top, scrollView.contentSize.height - scrollView.bounds.height + inset.bottom)
-        let target = min(bottom, max(top, scrollView.contentOffset.y + direction * pageHeight))
-        // Page keys jump by a viewport with a small overlap; wheel input retains
-        // UIKit's native continuous scrolling and momentum.
+        let target = min(bottom, max(top, scrollView.contentOffset.y + distance))
         scrollView.setContentOffset(CGPoint(x: scrollView.contentOffset.x, y: target), animated: false)
     }
 }
@@ -305,11 +390,15 @@ struct MacWindowToolbar: UIViewRepresentable {
         context.coordinator.update()
     }
 
+    static func dismantleUIView(_ view: HostView, coordinator: Coordinator) {
+        coordinator.detachMouseWheelScrolling()
+    }
+
     final class HostView: UIView {
         var coordinator: Coordinator?
         override func didMoveToWindow() {
             super.didMoveToWindow()
-            if let scene = window?.windowScene { coordinator?.attach(to: scene) }
+            if let window { coordinator?.attach(to: window) }
         }
     }
 
@@ -317,6 +406,7 @@ struct MacWindowToolbar: UIViewRepresentable {
     final class Coordinator: NSObject, @preconcurrency NSToolbarDelegate {
         var configuration: MacWindowToolbar
         private weak var scene: UIWindowScene?
+        private let mouseWheelScrolling = MacMouseWheelScrolling()
         private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
         private let sidebarID = NSToolbarItem.Identifier("Tweet.sidebar")
         private let backID = NSToolbarItem.Identifier("Tweet.back")
@@ -326,7 +416,9 @@ struct MacWindowToolbar: UIViewRepresentable {
 
         init(_ configuration: MacWindowToolbar) { self.configuration = configuration }
 
-        func attach(to scene: UIWindowScene) {
+        func attach(to window: UIWindow) {
+            guard let scene = window.windowScene else { return }
+            mouseWheelScrolling.attach(to: window)
             guard self.scene !== scene else { return }
             self.scene = scene
             let toolbar = NSToolbar(identifier: "Tweet.main")
@@ -337,6 +429,10 @@ struct MacWindowToolbar: UIViewRepresentable {
             scene.titlebar?.toolbarStyle = .unified
             scene.titlebar?.separatorStyle = .line
             update()
+        }
+
+        func detachMouseWheelScrolling() {
+            mouseWheelScrolling.detach()
         }
 
         func update() {

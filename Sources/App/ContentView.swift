@@ -497,12 +497,16 @@ struct ContentView: View {
         desktopActions.pageDown = { [weak desktopActions] in desktopActions?.scrollPage(1) }
     }
 
+    private var desktopSidebarSelection: Binding<Int?> {
+        Binding(get: { selectedTab }, set: { value in
+            if let value { navigateDesktop(to: value) }
+        })
+    }
+
     private var desktopLayout: some View {
         NavigationSplitView(columnVisibility: $sidebarVisibility) {
             VStack(spacing: 0) {
-                List(selection: Binding<Int?>(get: { selectedTab }, set: { value in
-                    if let value { navigateDesktop(to: value) }
-                })) {
+                List(selection: desktopSidebarSelection) {
                     Section("Tweetd") {
                         Label("Home", systemImage: "house").tag(0)
                         Label("Chats", systemImage: "bubble.left.and.bubble.right")
@@ -512,13 +516,17 @@ struct ContentView: View {
                     }
                 }
                 .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                // A separate sidebar list keeps the compose row anchored at the bottom.
+                List(selection: desktopSidebarSelection) {
+                    Label("New Tweet", systemImage: "square.and.pencil").tag(2)
+                }
+                .listStyle(.sidebar)
+                .scrollContentBackground(.hidden)
+                .contentMargins(.vertical, 0, for: .scrollContent)
+                .scrollDisabled(true)
+                .frame(height: 44)
                 VStack(spacing: 16) {
-                    Button(action: presentComposer) {
-                        Label("New Tweet", systemImage: "square.and.pencil")
-                            .frame(maxWidth: .infinity)
-                    }
-                    .appButtonStyle(.borderedProminent)
-                    .controlSize(.large)
                     Divider()
                     HStack(spacing: 10) {
                         Button { navigateDesktop(to: 4) } label: {
@@ -545,7 +553,9 @@ struct ContentView: View {
                 }
                 .padding(16)
             }
-            .navigationSplitViewColumnWidth(min: 200, ideal: 230, max: 280)
+            // An opaque sidebar prevents detail media from tinting its background.
+            .background(XTheme.secondaryBackgroundColor.ignoresSafeArea())
+            .navigationSplitViewColumnWidth(min: 133, ideal: 153, max: 187)
             .toolbar(.hidden, for: .navigationBar)
         } detail: {
             primaryContent
@@ -558,6 +568,10 @@ struct ContentView: View {
     }
 
     private func navigateDesktop(to tab: Int) {
+        if tab == 2 {
+            presentComposer()
+            return
+        }
         if (tab == 1 || tab == 4), hproseInstance.appUser.isGuest {
             showLoginSheet = true
             return

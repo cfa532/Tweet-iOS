@@ -4559,7 +4559,19 @@ extension TweetTableViewController: UITableViewDataSourcePrefetching {
 }
 
 #if targetEnvironment(macCatalyst)
-extension TweetTableViewController: MacPageScrollDelegate {
+extension TweetTableViewController: MacPageScrollDelegate, MacMouseWheelScrollDelegate {
+    func mouseWheelScrollBegan() {
+        isSettlingScrollToTop = false
+        isScrollingToTop = false
+        // Match the feed's native scroll lifecycle so pagination, deferred row
+        // updates, video visibility and saved position also follow wheel input.
+        scrollViewWillBeginDragging(tableView)
+    }
+
+    func mouseWheelScrollEnded() {
+        scrollViewDidEndDragging(tableView, willDecelerate: false)
+    }
+
     func scrollPage(_ direction: CGFloat) {
         cancelBackgroundResumeForUserScroll()
         isSettlingScrollToTop = false

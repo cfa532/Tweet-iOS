@@ -226,19 +226,18 @@ private struct CacheUsageView: View {
                             }
                         }
                     }
+                    #if targetEnvironment(macCatalyst)
+                    .buttonStyle(.borderedProminent)
+                    #endif
                     .disabled(isCleaningCache || (usage == nil && !failedToLoad))
                 }
             }
             .navigationTitle(LocalizedStringKey("Cache Usage"))
             .navigationBarTitleDisplayMode(.inline)
-            .appToolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button(LocalizedStringKey("Done")) {
-                        dismiss()
-                    }
-                    .disabled(isCleaningCache)
-                }
+            .appNavigationBarItems(trailing: Button(LocalizedStringKey("Done")) {
+                dismiss()
             }
+            .disabled(isCleaningCache))
             .task {
                 await loadCacheUsage()
             }
