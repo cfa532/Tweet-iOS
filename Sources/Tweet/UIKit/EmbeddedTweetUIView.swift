@@ -69,9 +69,13 @@ class EmbeddedTweetUIView: UIView {
         contentStack.spacing = 4
         contentStack.addArrangedSubview(headerRow)
         contentStack.addArrangedSubview(previewRow)
+        #if targetEnvironment(macCatalyst)
+        textLabel.font = TweetBodyUIView.contentFont
+        #else
         textLabel.font = .preferredFont(forTextStyle: .subheadline)
-        textLabel.textColor = XTheme.text
         textLabel.adjustsFontForContentSizeCategory = true
+        #endif
+        textLabel.textColor = XTheme.text
         // This fixed-size card is a feed preview. An unlimited label typesets the
         // entire quoted document during setText and intrinsic-size calculation,
         // even though the card clips it. Use the feed's existing preview line cap.
@@ -117,10 +121,12 @@ class EmbeddedTweetUIView: UIView {
         attachmentAspect = attachmentView.widthAnchor.constraint(equalTo: attachmentView.heightAnchor)
         emptyAttachmentWidth = attachmentView.widthAnchor.constraint(equalToConstant: 0)
         textLeading = textLabel.leadingAnchor.constraint(equalTo: attachmentView.trailingAnchor)
+        #if !targetEnvironment(macCatalyst)
+        headerRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        #endif
         NSLayoutConstraint.activate([
             avatarView.widthAnchor.constraint(equalToConstant: 20),
             avatarView.heightAnchor.constraint(equalToConstant: 20),
-            headerRow.heightAnchor.constraint(equalToConstant: 22),
             contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),

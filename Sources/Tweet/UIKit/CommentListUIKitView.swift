@@ -319,7 +319,11 @@ private final class CommentListTableViewController: UIViewController, UITableVie
     private var onCommentTap: ((Tweet) -> Void)?
 
     private let leadingPadding: CGFloat = 12
+    #if targetEnvironment(macCatalyst)
+    private let trailingPadding: CGFloat = 16
+    #else
     private let trailingPadding: CGFloat = 8
+    #endif
 
     override func viewDidLoad() {
         super.viewDidLoad()

@@ -379,8 +379,13 @@ struct SelectableTextView: UIViewRepresentable {
     private func makeAttributedString(_ text: String) -> NSAttributedString {
         let ps = NSMutableParagraphStyle()
         ps.lineSpacing = 3
+        #if targetEnvironment(macCatalyst)
+        let font = TweetBodyUIView.contentFont
+        #else
+        let font = UIFont.preferredFont(forTextStyle: .body)
+        #endif
         let attributedString = NSMutableAttributedString(string: text, attributes: [
-            .font: UIFont.preferredFont(forTextStyle: .body),
+            .font: font,
             .foregroundColor: XTheme.text,
             .paragraphStyle: ps,
         ])
@@ -2101,7 +2106,11 @@ struct TweetDetailView: View {
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.leading, 16)
+                    #if targetEnvironment(macCatalyst)
+                    .padding(.trailing, 16)
+                    #else
                     .padding(.trailing, 8)
+                    #endif
                     .padding(.vertical, 8)
             }
             
