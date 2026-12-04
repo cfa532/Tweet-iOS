@@ -257,11 +257,10 @@ struct MacAppCommands: Commands {
 // Observe the visible screen's command objects separately from the root shell.
 struct MacToolbarAttachment: View {
     @ObservedObject var actions: MacWindowActions
-    @FocusedObject private var back: MacBackAction?
     @FocusedObject private var refresh: MacRefreshAction?
 
     var body: some View {
-        MacWindowToolbar(actions: actions, back: back, refresh: refresh)
+        MacWindowToolbar(actions: actions, refresh: refresh)
     }
 }
 
@@ -406,7 +405,6 @@ enum MacPageScrolling {
 /// content. Its actions are updated from the current window's SwiftUI state.
 struct MacWindowToolbar: UIViewRepresentable {
     let actions: MacWindowActions
-    let back: MacBackAction?
     let refresh: MacRefreshAction?
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
@@ -440,7 +438,6 @@ struct MacWindowToolbar: UIViewRepresentable {
         private let mouseWheelScrolling = MacMouseWheelScrolling()
         private var items: [NSToolbarItem.Identifier: NSToolbarItem] = [:]
         private let sidebarID = NSToolbarItem.Identifier("Tweet.sidebar")
-        private let backID = NSToolbarItem.Identifier("Tweet.back")
         private let refreshID = NSToolbarItem.Identifier("Tweet.refresh")
         private let searchID = NSToolbarItem.Identifier("Tweet.search")
         private let composeID = NSToolbarItem.Identifier("Tweet.compose")
@@ -471,15 +468,14 @@ struct MacWindowToolbar: UIViewRepresentable {
             if scene?.title != configuration.actions.title {
                 scene?.title = configuration.actions.title
             }
-            items[backID]?.isEnabled = configuration.back?.isEnabled == true
             items[refreshID]?.isEnabled = configuration.refresh != nil && configuration.refresh?.isRefreshing != true
         }
 
         func toolbarDefaultItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [sidebarID, backID, .flexibleSpace, refreshID, searchID, composeID]
+            [sidebarID, .flexibleSpace, refreshID, searchID, composeID]
         }
         func toolbarAllowedItemIdentifiers(_ toolbar: NSToolbar) -> [NSToolbarItem.Identifier] {
-            [sidebarID, backID, .flexibleSpace, refreshID, searchID, composeID]
+            [sidebarID, .flexibleSpace, refreshID, searchID, composeID]
         }
         func toolbar(_ toolbar: NSToolbar, itemForItemIdentifier id: NSToolbarItem.Identifier,
                      willBeInsertedIntoToolbar flag: Bool) -> NSToolbarItem? {
@@ -488,7 +484,6 @@ struct MacWindowToolbar: UIViewRepresentable {
             let action: Selector
             switch id {
             case sidebarID: (label, symbol, action) = ("Toggle Sidebar", "sidebar.left", #selector(toggleSidebar))
-            case backID: (label, symbol, action) = ("Back", "chevron.left", #selector(goBack))
             case refreshID: (label, symbol, action) = ("Refresh", "arrow.clockwise", #selector(refreshContent))
             case searchID: (label, symbol, action) = ("Search", "magnifyingglass", #selector(search))
             case composeID: (label, symbol, action) = ("New Tweet", "square.and.pencil", #selector(compose))
@@ -501,14 +496,12 @@ struct MacWindowToolbar: UIViewRepresentable {
             item.toolTip = item.label
             // Enablement is owned by the visible SwiftUI navigation/recovery action.
             item.autovalidates = false
-            if id == backID { item.isEnabled = configuration.back?.isEnabled == true }
             if id == refreshID { item.isEnabled = configuration.refresh != nil && configuration.refresh?.isRefreshing != true }
             items[id] = item
             return item
         }
 
         @objc private func toggleSidebar() { configuration.actions.toggleSidebar() }
-        @objc private func goBack() { configuration.back?.perform() }
         @objc private func search() { configuration.actions.search() }
         @objc private func compose() { configuration.actions.compose() }
         @objc private func refreshContent() { Task { await configuration.refresh?.perform() } }
