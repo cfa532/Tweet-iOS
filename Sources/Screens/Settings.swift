@@ -472,13 +472,9 @@ struct AgentTokenView: View {
             }
             .navigationTitle(LocalizedStringKey("Agent Token"))
             .navigationBarTitleDisplayMode(.inline)
-            .appToolbar {
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(LocalizedStringKey("Done")) {
-                        dismiss()
-                    }
-                }
-            }
+            .appNavigationBarItems(trailing: Button(LocalizedStringKey("Done")) {
+                dismiss()
+            })
             .alert(LocalizedStringKey("Token Copied"), isPresented: $showCopiedAlert) {
                 Button(LocalizedStringKey("OK")) { }
             } message: {

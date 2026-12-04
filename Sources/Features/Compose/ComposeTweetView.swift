@@ -48,33 +48,27 @@ struct ComposeTweetView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
+            .appSheetControls(
+                leading: Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
+                    if hasUnsavedChanges {
+                        showCancelConfirmation = true
+                    } else {
+                        viewModel.clearForm()
+                        dismiss()
+                    }
+                }
+                .disabled(preparingDraft),
+                title: HStack(spacing: 8) {
+                    Avatar(user: hproseInstance.appUser, size: 32)
+                    Text(NSLocalizedString("New Tweet", comment: "New tweet screen title"))
+                        .font(.headline)
+                },
+                trailing: Button(NSLocalizedString("Publish", comment: "Publish tweet button")) {
+                    submitDraft()
+                }
+                .disabled(preparingDraft || !viewModel.canPostTweet)
+            )
             .appToolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        Avatar(user: hproseInstance.appUser, size: 32)
-                        Text(NSLocalizedString("New Tweet", comment: "New tweet screen title"))
-                            .font(.headline)
-                    }
-                }
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
-                        if hasUnsavedChanges {
-                            showCancelConfirmation = true
-                        } else {
-                            viewModel.clearForm()
-                            dismiss()
-                        }
-                    }
-                    .disabled(preparingDraft)
-                }
-                
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(NSLocalizedString("Publish", comment: "Publish tweet button")) {
-                        submitDraft()
-                    }
-                    .disabled(preparingDraft || !viewModel.canPostTweet)
-                }
-
                 // Keyboard accessory: always provide an explicit "Done".
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()

@@ -60,13 +60,41 @@ extension View {
         #endif
     }
 
+    // Sheet actions must live in the content on Catalyst: UIKit-presented sheets
+    // cannot rely on SwiftUI installing a native title-bar toolbar. This also
+    // keeps sheet actions separate from the main window's custom NSToolbar.
+    @ViewBuilder
+    func appSheetControls<Leading: View, Title: View, Trailing: View>(
+        leading: Leading, title: Title, trailing: Trailing
+    ) -> some View {
+        #if targetEnvironment(macCatalyst)
+        safeAreaInset(edge: .top, spacing: 0) {
+            VStack(spacing: 0) {
+                HStack {
+                    leading
+                    Spacer()
+                    title
+                    Spacer()
+                    trailing
+                }
+                .padding()
+                Divider()
+            }
+            .background(Color.themeBackground)
+        }
+        #else
+        appToolbar {
+            ToolbarItem(placement: .cancellationAction) { leading }
+            ToolbarItem(placement: .principal) { title }
+            ToolbarItem(placement: .confirmationAction) { trailing }
+        }
+        #endif
+    }
+
     @ViewBuilder
     func appNavigationBarItems<Leading: View, Trailing: View>(leading: Leading, trailing: Trailing) -> some View {
         #if targetEnvironment(macCatalyst)
-        appToolbar {
-            ToolbarItem(placement: .topBarLeading) { leading }
-            ToolbarItem(placement: .topBarTrailing) { trailing }
-        }
+        appSheetControls(leading: leading, title: EmptyView(), trailing: trailing)
         #else
         navigationBarItems(leading: leading, trailing: trailing)
         #endif
@@ -75,9 +103,7 @@ extension View {
     @ViewBuilder
     func appNavigationBarItems<Trailing: View>(trailing: Trailing) -> some View {
         #if targetEnvironment(macCatalyst)
-        appToolbar {
-            ToolbarItem(placement: .topBarTrailing) { trailing }
-        }
+        appNavigationBarItems(leading: EmptyView(), trailing: trailing)
         #else
         navigationBarItems(trailing: trailing)
         #endif

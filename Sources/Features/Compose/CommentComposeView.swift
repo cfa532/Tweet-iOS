@@ -144,56 +144,50 @@ struct CommentComposeView: View {
                 }
             }
             .navigationBarTitleDisplayMode(.inline)
-            .appToolbar {
-                ToolbarItem(placement: .principal) {
-                    HStack(spacing: 8) {
-                        Avatar(user: hproseInstance.appUser, size: 32)
-                        Text(isQuoting ? NSLocalizedString("Quote Tweet", comment: "") : NSLocalizedString("Reply", comment: ""))
-                            .font(.headline)
-                    }
-                }
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
-                        if hasContentOrAttachments {
-                            showCancelConfirmation = true
-                        } else {
-                            dismiss()
-                        }
-                    }
-                }
-                
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(NSLocalizedString("Publish", comment: "Publish comment button")) {
-                        // Check if user is guest
-                        if hproseInstance.appUser.isGuest {
-                            // Show login alert
-                            showLoginAlert = true
-                            return
-                        }
-                        
-                        // Capture the data before dismissing
-                        let commentText = commentText
-                        let selectedItems = selectedItems
-                        let selectedImages = selectedImages
-                        let selectedVideos = selectedVideos
-                        let isQuotingCaptured = isQuoting
-                        
+            .appSheetControls(
+                leading: Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
+                    if hasContentOrAttachments {
+                        showCancelConfirmation = true
+                    } else {
                         dismiss()
-                        
-                        // Submit comment in background after dismissing using captured data
-                        Task {
-                            await submitCommentInBackground(
-                                text: commentText,
-                                selectedItems: selectedItems,
-                                selectedImages: selectedImages,
-                                selectedVideos: selectedVideos,
-                                isQuoting: isQuotingCaptured
-                            )
-                        }
                     }
-                    .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedItems.isEmpty && selectedImages.isEmpty && selectedVideos.isEmpty)
-                }
+                },
+                title: HStack(spacing: 8) {
+                    Avatar(user: hproseInstance.appUser, size: 32)
+                    Text(isQuoting ? NSLocalizedString("Quote Tweet", comment: "") : NSLocalizedString("Reply", comment: ""))
+                        .font(.headline)
+                },
+                trailing: Button(NSLocalizedString("Publish", comment: "Publish comment button")) {
+                    // Check if user is guest
+                    if hproseInstance.appUser.isGuest {
+                        // Show login alert
+                        showLoginAlert = true
+                        return
+                    }
 
+                    // Capture the data before dismissing
+                    let commentText = commentText
+                    let selectedItems = selectedItems
+                    let selectedImages = selectedImages
+                    let selectedVideos = selectedVideos
+                    let isQuotingCaptured = isQuoting
+
+                    dismiss()
+
+                    // Submit comment in background after dismissing using captured data
+                    Task {
+                        await submitCommentInBackground(
+                            text: commentText,
+                            selectedItems: selectedItems,
+                            selectedImages: selectedImages,
+                            selectedVideos: selectedVideos,
+                            isQuoting: isQuotingCaptured
+                        )
+                    }
+                }
+                .disabled(commentText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && selectedItems.isEmpty && selectedImages.isEmpty && selectedVideos.isEmpty)
+            )
+            .appToolbar {
                 // Keyboard accessory: always provide an explicit "Done".
                 ToolbarItemGroup(placement: .keyboard) {
                     Spacer()

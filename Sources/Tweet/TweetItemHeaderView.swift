@@ -92,53 +92,30 @@ struct AdminTweetContentEditSheet: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(spacing: 0) {
-                    TextEditor(text: $text)
-                        .frame(minHeight: 191, maxHeight: 333)
-                        .padding()
-                        .focused($isEditorFocused)
-                    attachmentPreviews
-                    attachmentToolbar
-                }
-            }
-            .disabled(saving)
-            .scrollDismissesKeyboard(.interactively)
-            // As in the compose screen: while typing, let the TextEditor scroll long
-            // text instead of the outer ScrollView taking the gesture.
-            .scrollDisabled(isEditorFocused)
-            .navigationTitle("Edit (admin)")
-            .navigationBarTitleDisplayMode(.inline)
-            .appToolbar {
-                ToolbarItem(placement: .cancellationAction) {
-                    Button("Cancel") {
-                        if hasUnsavedChanges {
-                            showCancelConfirmation = true
-                        } else {
-                            dismiss()
+            editorContent
+                .navigationTitle("Edit (admin)")
+                .navigationBarTitleDisplayMode(.inline)
+                .appSheetControls(
+                    leading: cancelButton,
+                    title: Text("Edit (admin)").font(.headline),
+                    trailing: saveButton
+                )
+                .appToolbar {
+                    ToolbarItemGroup(placement: .keyboard) {
+                        Spacer()
+                        Button(NSLocalizedString("Done", comment: "Dismiss keyboard")) {
+                            isEditorFocused = false
                         }
                     }
-                    .disabled(saving)
-                    .alert("Unsaved Changes", isPresented: $showCancelConfirmation) {
-                        Button("Discard Changes", role: .destructive, action: discardChanges)
-                        Button("Keep Editing", role: .cancel) { }
-                    } message: {
-                        Text("You have unsaved changes. Are you sure you want to exit without saving?")
-                    }
                 }
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("Save", action: save)
-                        .disabled(saving)
-                }
-                ToolbarItemGroup(placement: .keyboard) {
-                    Spacer()
-                    Button(NSLocalizedString("Done", comment: "Dismiss keyboard")) {
-                        isEditorFocused = false
-                    }
-                }
-            }
         }
         .interactiveDismissDisabled(saving || hasUnsavedChanges)
+        .alert("Unsaved Changes", isPresented: $showCancelConfirmation) {
+            Button("Discard Changes", role: .destructive, action: discardChanges)
+            Button("Keep Editing", role: .cancel) { }
+        } message: {
+            Text("You have unsaved changes. Are you sure you want to exit without saving?")
+        }
         .overlay {
             if saving {
                 ZStack {
@@ -166,6 +143,39 @@ struct AdminTweetContentEditSheet: View {
                 if let videoURL { selectedVideos.append(videoURL) }
             }
         }
+    }
+
+    private var editorContent: some View {
+        ScrollView {
+            VStack(spacing: 0) {
+                TextEditor(text: $text)
+                    .frame(minHeight: 191, maxHeight: 333)
+                    .padding()
+                    .focused($isEditorFocused)
+                attachmentPreviews
+                attachmentToolbar
+            }
+        }
+        .disabled(saving)
+        .scrollDismissesKeyboard(.interactively)
+        // While typing, let the TextEditor scroll long text instead of the outer ScrollView.
+        .scrollDisabled(isEditorFocused)
+    }
+
+    private var cancelButton: some View {
+        Button("Cancel") {
+            if hasUnsavedChanges {
+                showCancelConfirmation = true
+            } else {
+                dismiss()
+            }
+        }
+        .disabled(saving)
+    }
+
+    private var saveButton: some View {
+        Button("Save", action: save)
+            .disabled(saving)
     }
 
     private var attachmentPreviews: some View {

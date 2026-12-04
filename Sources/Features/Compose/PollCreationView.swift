@@ -26,21 +26,16 @@ struct PollCreationView: View {
             }
             .navigationTitle(NSLocalizedString("Create Poll", comment: "Create poll screen title"))
             .navigationBarTitleDisplayMode(.inline)
-            .appToolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
-                        dismiss()
-                    }
+            .appNavigationBarItems(
+                leading: Button(NSLocalizedString("Cancel", comment: "Cancel button")) {
+                    dismiss()
+                },
+                trailing: Button(NSLocalizedString("Add", comment: "Add button")) {
+                    // TODO: Implement poll creation
+                    dismiss()
                 }
-                
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(NSLocalizedString("Add", comment: "Add button")) {
-                        // TODO: Implement poll creation
-                        dismiss()
-                    }
-                    .disabled(question.isEmpty || options.contains(""))
-                }
-            }
+                .disabled(question.isEmpty || options.contains(""))
+            )
         }
     }
-} 
+}

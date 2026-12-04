@@ -92,23 +92,18 @@ struct TermsOfServiceView: View {
             }
             .navigationBarTitleDisplayMode(.inline)
             .navigationBarBackButtonHidden(true)
-            .appToolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button(LocalizedStringKey("Cancel")) {
-                        dismiss()
-                    }
+            .appNavigationBarItems(
+                leading: Button(LocalizedStringKey("Cancel")) {
+                    dismiss()
+                },
+                trailing: Button(LocalizedStringKey("Accept")) {
+                    hasAcceptedTerms = true
+                    onAccept()
+                    dismiss()
                 }
-                
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button(LocalizedStringKey("Accept")) {
-                        hasAcceptedTerms = true
-                        onAccept()
-                        dismiss()
-                    }
-                    .fontWeight(.semibold)
-                    .foregroundColor(.blue)
-                }
-            }
+                .fontWeight(.semibold)
+                .foregroundColor(.blue)
+            )
         }
     }
 }

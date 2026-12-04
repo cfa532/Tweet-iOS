@@ -123,13 +123,9 @@ struct ChatListScreen: View {
                     )
                         .navigationTitle(LocalizedStringKey("Start Chat"))
                         .navigationBarTitleDisplayMode(.inline)
-                        .appToolbar {
-                            ToolbarItem(placement: .navigationBarTrailing) {
-                                Button(LocalizedStringKey("Done")) {
-                                    showStartNewChat = false
-                                }
-                            }
-                        }
+                        .appNavigationBarItems(trailing: Button(LocalizedStringKey("Done")) {
+                            showStartNewChat = false
+                        })
                 }
                 .onAppear {
                     // Refresh followings when opening the sheet
