@@ -2062,7 +2062,12 @@ struct TweetDetailView: View {
                     showMenuDeleteConfirmation = true
                 }
             )
-            .padding(.trailing, -20)
+            #if targetEnvironment(macCatalyst)
+            // Keep the entire menu hit area clear of the desktop scroll indicator.
+            .padding(.trailing, 8)
+            #else
+            .padding(.trailing, -14)
+            #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal, 8)
@@ -2095,7 +2100,8 @@ struct TweetDetailView: View {
                 SelectableTextView(text: content)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     .fixedSize(horizontal: false, vertical: true)
-                    .padding(.horizontal)
+                    .padding(.leading, 16)
+                    .padding(.trailing, 8)
                     .padding(.vertical, 8)
             }
             

@@ -65,7 +65,8 @@ class TweetCellContentView: UIView {
     private let avatarView = AvatarUIView()
     private let headerView = TweetHeaderUIView()
     private let bodyView = TweetBodyUIView()
-    private let actionBar = TweetActionBarView()
+    // Align the Share icon with the center of the header's 44-point menu button.
+    private let actionBar = TweetActionBarView(shareTrailingInset: (44 - TweetActionIcon.size) / 2)
     /// Construct the quote card only for rows that need it.
     private var embeddedTweetView: EmbeddedTweetUIView?
     private let separatorView = UIView()

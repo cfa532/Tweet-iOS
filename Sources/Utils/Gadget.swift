@@ -247,10 +247,15 @@ final class Gadget: Sendable {
     }
 
     /// True for builds installed directly from Xcode / non-App-Store distribution.
-    /// App Store builds strip embedded.mobileprovision, so this evaluates to false there.
+    /// App Store builds strip embedded provisioning profiles, so this evaluates to false there.
     static var isNonAppStoreInstall: Bool {
         #if targetEnvironment(simulator)
         return true
+        #elseif targetEnvironment(macCatalyst)
+        // Mac profiles live in Contents, outside the bundle's resource directory.
+        return FileManager.default.fileExists(
+            atPath: Bundle.main.bundleURL.appendingPathComponent("Contents/embedded.provisionprofile").path
+        )
         #else
         return Bundle.main.path(forResource: "embedded", ofType: "mobileprovision") != nil
         #endif

@@ -407,7 +407,11 @@ struct CommentDetailView: View {
             TweetItemHeaderView(tweet: comment)
             Spacer(minLength: 0)
             CommentMenu(comment: comment, parentTweet: parentTweet)
-                .padding(.trailing, -16)
+                #if targetEnvironment(macCatalyst)
+                .padding(.trailing, 8)
+                #else
+                .padding(.trailing, -10)
+                #endif
         }
         .frame(maxWidth: .infinity, alignment: .leading)
         .padding(.horizontal)

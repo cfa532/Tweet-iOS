@@ -158,6 +158,11 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         setupViews()
     }
 
+    init(shareTrailingInset: CGFloat) {
+        super.init(frame: .zero)
+        setupViews(shareTrailingInset: shareTrailingInset)
+    }
+
     required init?(coder: NSCoder) {
         fatalError("init(coder:) has not been implemented")
     }
@@ -169,7 +174,7 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         return self
     }
 
-    private func setupViews() {
+    private func setupViews(shareTrailingInset: CGFloat = 4) {
         let tintColor = XTheme.secondaryText
         commentButton.tintColor = tintColor
         retweetButton.tintColor = tintColor
@@ -191,10 +196,10 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         NSLayoutConstraint.activate([
             shareButton.topAnchor.constraint(equalTo: shareContainer.topAnchor),
             shareButton.leadingAnchor.constraint(equalTo: shareContainer.leadingAnchor),
-            shareButton.trailingAnchor.constraint(equalTo: shareContainer.trailingAnchor, constant: -4),
+            shareButton.trailingAnchor.constraint(equalTo: shareContainer.trailingAnchor, constant: -shareTrailingInset),
             shareButton.bottomAnchor.constraint(equalTo: shareContainer.bottomAnchor),
             shareSpinner.centerYAnchor.constraint(equalTo: shareContainer.centerYAnchor),
-            shareSpinner.trailingAnchor.constraint(equalTo: shareContainer.trailingAnchor, constant: -4),
+            shareSpinner.centerXAnchor.constraint(equalTo: shareButton.trailingAnchor, constant: -TweetActionIcon.size / 2),
         ])
 
         addSubview(leftStack)
