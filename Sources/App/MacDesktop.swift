@@ -457,6 +457,7 @@ struct MacWindowToolbar: UIViewRepresentable {
             toolbar.displayMode = .iconOnly
             toolbar.allowsUserCustomization = true
             scene.titlebar?.toolbar = toolbar
+            scene.titlebar?.titleVisibility = .hidden
             scene.titlebar?.toolbarStyle = .unified
             scene.titlebar?.separatorStyle = .line
             update()
