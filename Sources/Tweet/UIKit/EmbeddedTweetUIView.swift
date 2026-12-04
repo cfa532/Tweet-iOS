@@ -122,11 +122,11 @@ class EmbeddedTweetUIView: UIView {
         emptyAttachmentWidth = attachmentView.widthAnchor.constraint(equalToConstant: 0)
         textLeading = textLabel.leadingAnchor.constraint(equalTo: attachmentView.trailingAnchor)
         #if !targetEnvironment(macCatalyst)
-        headerRow.heightAnchor.constraint(equalToConstant: 22).isActive = true
+        headerRow.heightAnchor.constraint(equalToConstant: 26).isActive = true
         #endif
         NSLayoutConstraint.activate([
-            avatarView.widthAnchor.constraint(equalToConstant: 20),
-            avatarView.heightAnchor.constraint(equalToConstant: 20),
+            avatarView.widthAnchor.constraint(equalToConstant: 24),
+            avatarView.heightAnchor.constraint(equalToConstant: 24),
             contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
@@ -193,7 +193,7 @@ class EmbeddedTweetUIView: UIView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] author in
                 guard let self else { return }
-                self.avatarView.configure(user: author, size: 20)
+                self.avatarView.configure(user: author, size: 24)
                 self.avatarView.onTap = { [weak self] in self?.onAvatarTap?(author) }
             }
 
