@@ -71,12 +71,17 @@ extension View {
         safeAreaInset(edge: .top, spacing: 0) {
             VStack(spacing: 0) {
                 HStack {
+                    // These text labels need native button chrome, unlike the
+                    // custom controls that use the app-wide plain style.
                     leading
+                        .buttonStyle(.bordered)
                     Spacer()
                     title
                     Spacer()
                     trailing
+                        .buttonStyle(.borderedProminent)
                 }
+                .controlSize(.regular)
                 .padding()
                 Divider()
             }
