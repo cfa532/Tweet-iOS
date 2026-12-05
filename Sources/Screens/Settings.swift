@@ -117,6 +117,9 @@ struct SettingsView: View {
                     .environmentObject(hproseInstance)
             }
             .navigationTitle(NSLocalizedString("Settings", comment: "Settings screen title"))
+            #if targetEnvironment(macCatalyst)
+            .navigationBarTitleDisplayMode(.inline)
+            #endif
             .appNavigationBarItems(trailing: Button(NSLocalizedString("Done", comment: "Done button")) {
                 dismiss()
             })

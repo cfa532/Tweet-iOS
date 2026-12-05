@@ -168,7 +168,7 @@ private final class LargeHitButton: UIButton {
 private final class NavBarUIView: UIView {
     private let titleLabel = UILabel()
     private let backButton = LargeHitButton(type: .system)
-    private var onBack: (() -> Void)?
+    var onBack: (() -> Void)?
     private var observation: NSKeyValueObservation?
     private var previousOffset: CGFloat = 0
     weak var scrollView: UIScrollView?
@@ -279,7 +279,11 @@ private struct NavBarOverlay: UIViewRepresentable {
         return navBar
     }
 
-    func updateUIView(_ uiView: NavBarUIView, context: Context) {}
+    func updateUIView(_ uiView: NavBarUIView, context: Context) {
+        // SwiftUI can reuse the header for another destination. Its Back button
+        // must dismiss the current detail, not the one that created the UIView.
+        uiView.onBack = onBack
+    }
 
     // Walk up to find common ancestor, then search downward for UIScrollView
     private static func findAndAttach(navBar: NavBarUIView) {
@@ -1036,7 +1040,9 @@ private struct DetailLayerVideoPlayerView: View {
     @State private var isSeeking = false
     @State private var shouldResumeAfterSeek = false
 
-    private let playbackClock = Timer.publish(
+    // Manager progress updates recreate this view value. Keep one publisher for
+    // the mounted controls so those updates cannot restart its interval forever.
+    @State private var playbackClock = Timer.publish(
         every: 0.25,
         on: .main,
         in: .common

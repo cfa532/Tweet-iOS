@@ -14,6 +14,18 @@ extension View {
         #endif
     }
 
+    // These presentations contain one page, not a sidebar and a detail column.
+    // Catalyst's automatic NavigationView style otherwise hides the page and its
+    // Cancel/Save controls in a collapsed sidebar, including UIKit-hosted sheets.
+    @ViewBuilder
+    func desktopPresentationStyle() -> some View {
+        #if targetEnvironment(macCatalyst)
+        desktopButtonStyle().navigationViewStyle(.stack)
+        #else
+        self
+        #endif
+    }
+
     @ViewBuilder
     func appButtonStyle<S: PrimitiveButtonStyle>(_ mobileStyle: S) -> some View {
         #if targetEnvironment(macCatalyst)
@@ -28,21 +40,21 @@ extension View {
     func appSheet<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
                                 @ViewBuilder content: @escaping () -> Content) -> some View {
         sheet(isPresented: isPresented, onDismiss: onDismiss) {
-            content().desktopButtonStyle()
+            content().desktopPresentationStyle()
         }
     }
 
     func appSheet<Item: Identifiable, Content: View>(item: Binding<Item?>, onDismiss: (() -> Void)? = nil,
                                                     @ViewBuilder content: @escaping (Item) -> Content) -> some View {
         sheet(item: item, onDismiss: onDismiss) { item in
-            content(item).desktopButtonStyle()
+            content(item).desktopPresentationStyle()
         }
     }
 
     func appFullScreenCover<Content: View>(isPresented: Binding<Bool>, onDismiss: (() -> Void)? = nil,
                                           @ViewBuilder content: @escaping () -> Content) -> some View {
         fullScreenCover(isPresented: isPresented, onDismiss: onDismiss) {
-            content().desktopButtonStyle()
+            content().desktopPresentationStyle()
         }
     }
 
@@ -151,6 +163,8 @@ final class MacWindowActions: ObservableObject {
     var pageUp: () -> Void = {}
     var pageDown: () -> Void = {}
     weak var scrollAnchor: UIView?
+    // The toolbar's host view can detach during navigation; the window outlives it.
+    weak var window: UIWindow?
 
     func scrollPage(_ direction: CGFloat) {
         if let scrollAnchor { MacPageScrolling.page(from: scrollAnchor, direction: direction) }
@@ -446,6 +460,7 @@ struct MacWindowToolbar: UIViewRepresentable {
 
         func attach(to window: UIWindow) {
             guard let scene = window.windowScene else { return }
+            configuration.actions.window = window
             mouseWheelScrolling.attach(to: window)
             guard self.scene !== scene else { return }
             self.scene = scene

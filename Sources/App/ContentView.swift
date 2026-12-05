@@ -562,9 +562,11 @@ struct ContentView: View {
                 .frame(maxWidth: 780)
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(uiColor: .secondarySystemBackground))
-                .background(MacToolbarAttachment(actions: desktopActions))
         }
         .navigationSplitViewStyle(.balanced)
+        // Keep the native toolbar's SwiftUI observer outside the navigation
+        // column, which detaches its background host when a detail page opens.
+        .background(MacToolbarAttachment(actions: desktopActions))
     }
 
     private func navigateDesktop(to tab: Int) {
@@ -1122,11 +1124,21 @@ struct ContentView: View {
         showDeeplinkFailureToast()
     }
 
+    private var isDeeplinkNavigationReady: Bool {
+        #if targetEnvironment(macCatalyst)
+        // A Mac window can receive links while inactive or already showing a
+        // detail destination. Neither means its navigation host is unmounted.
+        desktopActions.window?.windowScene != nil
+        #else
+        UIApplication.shared.applicationState == .active && isHomeNavigationReady
+        #endif
+    }
+
     private func waitForDeeplinkNavigationReadiness() async -> Bool {
         // A universal link can arrive during willEnterForeground, before SwiftUI has
         // remounted the Home NavigationStack. Installing a cached destination in that
         // window can leave the path populated without presenting its destination.
-        while UIApplication.shared.applicationState != .active || !isHomeNavigationReady {
+        while !isDeeplinkNavigationReady {
             do {
                 try await Task.sleep(nanoseconds: 50_000_000)
             } catch {

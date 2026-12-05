@@ -1045,7 +1045,7 @@ class TweetCellContentView: UIView {
             }
             guard let self, let parentViewController = self.parentViewController else { return }
             let sheet = UIHostingController(
-                rootView: ContentFilterView(tweet: tweet).environmentObject(hproseInstance).desktopButtonStyle()
+                rootView: ContentFilterView(tweet: tweet).environmentObject(hproseInstance).desktopPresentationStyle()
             )
             sheet.modalPresentationStyle = .pageSheet
             parentViewController.present(sheet, animated: true)
@@ -1072,7 +1072,7 @@ class TweetCellContentView: UIView {
                     let sheet = UIHostingController(
                         rootView: AdminTweetContentEditSheet(tweet: editTweet)
                             .environmentObject(hproseInstance)
-                            .desktopButtonStyle()
+                            .desktopPresentationStyle()
                     )
                     sheet.modalPresentationStyle = .pageSheet
                     pvc.present(sheet, animated: true)
@@ -1092,7 +1092,7 @@ class TweetCellContentView: UIView {
                 }
                 guard let self, let parentViewController = self.parentViewController else { return }
                 let sheet = UIHostingController(
-                    rootView: ReportTweetView(tweet: tweet).environmentObject(hproseInstance).desktopButtonStyle()
+                    rootView: ReportTweetView(tweet: tweet).environmentObject(hproseInstance).desktopPresentationStyle()
                 )
                 sheet.modalPresentationStyle = .pageSheet
                 parentViewController.present(sheet, animated: true)

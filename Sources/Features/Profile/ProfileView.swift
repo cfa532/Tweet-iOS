@@ -76,6 +76,8 @@ struct ProfileView: View {
         contentWithNavigation
             .appSheet(isPresented: $showEditSheet, onDismiss: handleSheetDismiss) {
                 profileEditSheet
+                    // Catalyst presents sheet content in a separate hosting root.
+                    .environmentObject(hproseInstance)
             }
             .appFullScreenCover(isPresented: $showAvatarFullScreen) {
                 AvatarFullScreenView(user: user, isPresented: $showAvatarFullScreen)
@@ -489,8 +491,10 @@ struct ProfileView: View {
     private var toolbarContent: some ToolbarContent {
         profileNameToolbarItem
 
-        ToolbarItem(placement: .navigationBarTrailing) {
-            HStack(spacing: 12) {
+        // Give Catalyst separate native items; a single custom HStack item clips
+        // the Message control and exposes the menu under its accessibility label.
+        ToolbarItemGroup(placement: .navigationBarTrailing) {
+            Group {
                 if !isAppUser {
                     Button {
                         if hproseInstance.appUser.isGuest {
