@@ -8,7 +8,20 @@ import UIKit
 import Combine
 
 class EmbeddedTweetUIView: UIView {
-    static let aspectRatio: CGFloat = 2
+    static var aspectRatio: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        3
+        #else
+        ProcessInfo.processInfo.isiOSAppOnMac ? 3 : 2
+        #endif
+    }
+    private static var avatarSize: CGFloat {
+        #if targetEnvironment(macCatalyst)
+        30
+        #else
+        ProcessInfo.processInfo.isiOSAppOnMac ? 30 : 28
+        #endif
+    }
     static let placeholderHeight: CGFloat = 36
     // The card's left edge extends past the feed's content column by this inset.
     static let leadingExtension: CGFloat = 4
@@ -125,8 +138,8 @@ class EmbeddedTweetUIView: UIView {
         headerRow.heightAnchor.constraint(equalToConstant: 30).isActive = true
         #endif
         NSLayoutConstraint.activate([
-            avatarView.widthAnchor.constraint(equalToConstant: 28),
-            avatarView.heightAnchor.constraint(equalToConstant: 28),
+            avatarView.widthAnchor.constraint(equalToConstant: Self.avatarSize),
+            avatarView.heightAnchor.constraint(equalToConstant: Self.avatarSize),
             contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
             contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
@@ -193,7 +206,7 @@ class EmbeddedTweetUIView: UIView {
             .receive(on: DispatchQueue.main)
             .sink { [weak self] author in
                 guard let self else { return }
-                self.avatarView.configure(user: author, size: 28)
+                self.avatarView.configure(user: author, size: Self.avatarSize)
                 self.avatarView.onTap = { [weak self] in self?.onAvatarTap?(author) }
             }
 

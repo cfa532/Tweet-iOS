@@ -3627,7 +3627,11 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
             guard let self = self else { return }
             DispatchQueue.main.async {
                 print("📱 [DetailVideoManager] itemStatus \(self.shortMID(mid)): \(self.detailDiagnostic(self.currentPlayer, item: item))")
-                guard !self.isItemReady else { return }
+                // Readiness can already be published by the feed handoff or rendering
+                // observers. Only consuming this status observer completes startup.
+                guard self.itemStatusObserver != nil,
+                      self.currentPlayer?.currentItem === item,
+                      self.currentVideoMid == mid else { return }
                 if item.status == .readyToPlay {
                     self.isItemReady = true
                     self.updateDetailBufferedData(for: item)
