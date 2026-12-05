@@ -2,15 +2,16 @@
 //  CommentListUIKitView.swift
 //  Tweet
 //
-//  UIKit-backed comment list for TweetDetailView. Rows use the existing pure
-//  UIKit TweetTableViewCell to avoid per-comment SwiftUI view graph churn.
+//  One scrolling table for TweetDetailView: a persistent SwiftUI tweet header
+//  and reusable UIKit comment cells.
 //
 
 import SwiftUI
 import UIKit
 
 @available(iOS 16.0, *)
-struct CommentListUIKitView: View {
+struct CommentListUIKitView<Header: View>: View {
+    let header: Header
     @Binding var comments: [Tweet]
     let parentTweet: Tweet
     let commentFetcher: @Sendable (UInt, UInt) async throws -> [Tweet?]
@@ -37,13 +38,16 @@ struct CommentListUIKitView: View {
     @State private var initialLoadComplete = false
     @State private var showNoMoreComments = false
     @State private var loadedParentTweetId: String?
-    @State private var tableHeight: CGFloat = 148
 
     private let pageSize: UInt = 10
     private let minimumLoadingDuration: TimeInterval = 0.5
 
     var body: some View {
         CommentListTableRepresentable(
+            header: AnyView(header
+                .environmentObject(hproseInstance)
+                .environmentObject(ThemeManager.shared)
+                .desktopButtonStyle()),
             comments: comments,
             parentTweet: parentTweet,
             hproseInstance: hproseInstance,
@@ -51,9 +55,7 @@ struct CommentListUIKitView: View {
             commentCount: parentTweet.commentCount ?? 0,
             isLoading: isLoading,
             isLoadingMore: isLoadingMore,
-            initialLoadComplete: initialLoadComplete,
             showNoMoreComments: showNoMoreComments,
-            tableHeight: $tableHeight,
             onReachBottom: { handleReachBottom() },
             onAvatarTap: onAvatarTap,
             onShowLogin: onShowLogin,
@@ -66,7 +68,6 @@ struct CommentListUIKitView: View {
                 )
             }
         )
-        .frame(height: max(1, tableHeight))
         .task(id: parentTweet.mid) {
             guard loadedParentTweetId != parentTweet.mid else { return }
             loadedParentTweetId = parentTweet.mid
@@ -113,12 +114,10 @@ struct CommentListUIKitView: View {
 
         let nextPage = page ?? (currentPage + 1)
         let pageSize = self.pageSize
+        isLoadingMore = true
 
         Task {
             let startTime = Date()
-            await MainActor.run {
-                isLoadingMore = true
-            }
 
             do {
                 let newComments = try await commentFetcher(nextPage, pageSize)
@@ -196,6 +195,7 @@ struct CommentListUIKitView: View {
 
 @available(iOS 16.0, *)
 private struct CommentListTableRepresentable: UIViewControllerRepresentable {
+    let header: AnyView
     let comments: [Tweet]
     let parentTweet: Tweet
     let hproseInstance: HproseInstance
@@ -203,61 +203,22 @@ private struct CommentListTableRepresentable: UIViewControllerRepresentable {
     let commentCount: Int
     let isLoading: Bool
     let isLoadingMore: Bool
-    let initialLoadComplete: Bool
     let showNoMoreComments: Bool
-    @Binding var tableHeight: CGFloat
     let onReachBottom: () -> Void
     let onAvatarTap: (User) -> Void
     let onShowLogin: () -> Void
     let onShowToast: (String, Bool) -> Void
     let onCommentTap: (Tweet) -> Void
 
-    func makeCoordinator() -> Coordinator {
-        Coordinator(tableHeight: $tableHeight)
-    }
-
-    @MainActor
-    final class Coordinator {
-        var tableHeight: Binding<CGFloat>
-        private var pendingHeight: CGFloat?
-        private var isHeightUpdateScheduled = false
-
-        init(tableHeight: Binding<CGFloat>) {
-            self.tableHeight = tableHeight
-        }
-
-        func scheduleTableHeightUpdate(_ height: CGFloat) {
-            pendingHeight = height
-            guard !isHeightUpdateScheduled else { return }
-
-            isHeightUpdateScheduled = true
-            Task { @MainActor [weak self] in
-                self?.applyPendingHeightUpdate()
-            }
-        }
-
-        private func applyPendingHeightUpdate() {
-            guard let height = pendingHeight else {
-                isHeightUpdateScheduled = false
-                return
-            }
-
-            pendingHeight = nil
-            isHeightUpdateScheduled = false
-            tableHeight.wrappedValue = height
-        }
-    }
+    @Environment(\.refresh) private var refreshAction
 
     func makeUIViewController(context: Context) -> CommentListTableViewController {
-        let controller = CommentListTableViewController()
-        let coordinator = context.coordinator
-        controller.onHeightChange = { height in
-            coordinator.scheduleTableHeightUpdate(height)
-        }
-        return controller
+        CommentListTableViewController()
     }
 
     func updateUIViewController(_ controller: CommentListTableViewController, context: Context) {
+        controller.refreshAction = refreshAction
+        controller.updateHeader(header)
         controller.update(
             comments: comments,
             parentTweet: parentTweet,
@@ -266,7 +227,6 @@ private struct CommentListTableRepresentable: UIViewControllerRepresentable {
             commentCount: commentCount,
             isLoading: isLoading,
             isLoadingMore: isLoadingMore,
-            initialLoadComplete: initialLoadComplete,
             showNoMoreComments: showNoMoreComments,
             onReachBottom: onReachBottom,
             onAvatarTap: onAvatarTap,
@@ -274,6 +234,38 @@ private struct CommentListTableRepresentable: UIViewControllerRepresentable {
             onShowToast: onShowToast,
             onCommentTap: onCommentTap
         )
+    }
+}
+
+private struct DetailTableHeaderHeightKey: PreferenceKey {
+    static let defaultValue: CGFloat = 0
+
+    static func reduce(value: inout CGFloat, nextValue: () -> CGFloat) {
+        value = nextValue()
+    }
+}
+
+/// UIKit measures these markers against the table viewport. SwiftUI scroll-space
+/// geometry does not track UITableView's scrolling across the hosting boundary.
+@available(iOS 16.0, *)
+struct DetailAttachmentVideoMarker: UIViewRepresentable {
+    let attachmentIndex: Int
+    let videoMid: String
+
+    final class MarkerView: UIView {
+        var attachmentIndex = 0
+        var videoMid = ""
+    }
+
+    func makeUIView(context: Context) -> MarkerView {
+        let view = MarkerView()
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ view: MarkerView, context: Context) {
+        view.attachmentIndex = attachmentIndex
+        view.videoMid = videoMid
     }
 }
 
@@ -286,39 +278,39 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         case noMore
     }
 
-    private enum Row {
+    private enum Row: Hashable {
         case status(CommentStatusCell.State)
-        case comment(Tweet)
+        case comment(String)
     }
 
     private let tableView = UITableView(frame: .zero, style: .plain)
+    private var headerHostingController: UIHostingController<AnyView>?
+    private var needsHeaderLayout = true
     private var comments: [Tweet] = []
+    // The row snapshot installed in UIKit. Change it with `comments` inside the
+    // same table transaction, including replacement of the initial loading row.
+    private var rows: [Row] = []
     private weak var parentTweet: Tweet?
     private weak var hproseInstance: HproseInstance?
     private weak var commentsVideoCoordinator: CommentsVideoPlaybackCoordinator?
-    private var commentCount = 0
-    private var isLoading = false
     private var isLoadingMore = false
-    private var initialLoadComplete = false
     private var showNoMoreComments = false
     private var hasSentReachBottomForCommentIds = Set<String>()
     private var lastReportedVideoCommentIds = Set<String>()
-    private var contentSizeObservation: NSKeyValueObservation?
-    private var lastReportedContentHeight: CGFloat = -1
     private var visibilityDisplayLink: CADisplayLink?
     private var lastVisibilitySampleTime: CFTimeInterval = 0
     private var isVisibilityUpdateScheduled = false
     private var currentFooterMode: FooterMode = .none
     private var currentFooterWidth: CGFloat = 0
 
-    var onHeightChange: ((CGFloat) -> Void)?
+    var refreshAction: RefreshAction?
     private var onReachBottom: (() -> Void)?
     private var onAvatarTap: ((User) -> Void)?
     private var onShowLogin: (() -> Void)?
     private var onShowToast: ((String, Bool) -> Void)?
     private var onCommentTap: ((Tweet) -> Void)?
 
-    private let leadingPadding: CGFloat = 12
+    private let leadingPadding: CGFloat = 8
     #if targetEnvironment(macCatalyst)
     private let trailingPadding: CGFloat = 16
     #else
@@ -336,8 +328,9 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         tableView.register(CommentStatusCell.self, forCellReuseIdentifier: CommentStatusCell.reuseIdentifier)
         tableView.separatorStyle = .none
         tableView.backgroundColor = XTheme.background
-        tableView.isScrollEnabled = false
         tableView.showsVerticalScrollIndicator = false
+        tableView.alwaysBounceVertical = true
+        tableView.keyboardDismissMode = .interactive
         tableView.rowHeight = UITableView.automaticDimension
         tableView.estimatedRowHeight = 220
         tableView.contentInsetAdjustmentBehavior = .never
@@ -350,11 +343,9 @@ private final class CommentListTableViewController: UIViewController, UITableVie
             tableView.bottomAnchor.constraint(equalTo: view.bottomAnchor),
         ])
 
-        contentSizeObservation = tableView.observe(\.contentSize, options: [.new]) { [weak self] _, _ in
-            Task { @MainActor [weak self] in
-                self?.reportContentHeight()
-            }
-        }
+        let refreshControl = UIRefreshControl()
+        refreshControl.addTarget(self, action: #selector(refreshComments), for: .valueChanged)
+        tableView.refreshControl = refreshControl
     }
 
     override func viewDidAppear(_ animated: Bool) {
@@ -370,8 +361,80 @@ private final class CommentListTableViewController: UIViewController, UITableVie
     }
 
     isolated deinit {
-        contentSizeObservation?.invalidate()
         visibilityDisplayLink?.invalidate()
+    }
+
+    @objc private func refreshComments() {
+        Task { @MainActor [weak self] in
+            await self?.refreshAction?()
+            self?.tableView.refreshControl?.endRefreshing()
+        }
+    }
+
+    func updateHeader(_ header: AnyView) {
+        loadViewIfNeeded()
+        let content = AnyView(header
+            .fixedSize(horizontal: false, vertical: true)
+            .background(GeometryReader { geometry in
+                Color.clear.preference(key: DetailTableHeaderHeightKey.self, value: geometry.size.height)
+            })
+            .onPreferenceChange(DetailTableHeaderHeightKey.self) { [weak self] _ in
+                // Geometry is an invalidation signal, not the table header's size:
+                // UIKit can propose zero height while installing a hosted view.
+                DispatchQueue.main.async { [weak self] in
+                    self?.setNeedsHeaderLayout()
+                }
+            }
+            .ignoresSafeArea(.container))
+
+        if let headerHostingController {
+            headerHostingController.rootView = content
+            setNeedsHeaderLayout()
+            return
+        }
+
+        let hostingController = UIHostingController(rootView: content)
+        headerHostingController = hostingController
+        addChild(hostingController)
+        hostingController.view.backgroundColor = .clear
+        hostingController.view.insetsLayoutMarginsFromSafeArea = false
+        // UIKit owns the header frame; the hosting view fills that frame after
+        // measuring SwiftUI with a concrete width and unconstrained height.
+        let container = UIView()
+        container.addSubview(hostingController.view)
+        tableView.tableHeaderView = container
+        hostingController.didMove(toParent: self)
+        setNeedsHeaderLayout()
+    }
+
+    private func setNeedsHeaderLayout() {
+        needsHeaderLayout = true
+        view.setNeedsLayout()
+    }
+
+    private func layoutHeader() {
+        guard let hostingController = headerHostingController,
+              let header = tableView.tableHeaderView,
+              tableView.bounds.width > 0 else { return }
+        needsHeaderLayout = false
+        let width = tableView.bounds.width
+        let fittingSize = hostingController.sizeThatFits(in: CGSize(
+            width: width,
+            height: UIView.layoutFittingExpandedSize.height
+        ))
+        let height = ceil(fittingSize.height)
+        let oldHeight = header.frame.height
+        guard abs(oldHeight - height) > 0.5 || hostingController.view.frame.width != width else { return }
+
+        let offset = tableView.contentOffset
+        hostingController.view.frame = CGRect(x: 0, y: 0, width: width, height: height)
+        header.frame.size = CGSize(width: width, height: height)
+        tableView.tableHeaderView = header
+        // If the reader is already in the comments, a header update above the
+        // viewport must keep the same comments in place.
+        let delta = offset.y > 0 && offset.y >= oldHeight ? height - oldHeight : 0
+        tableView.setContentOffset(CGPoint(x: offset.x, y: offset.y + delta), animated: false)
+        scheduleCommentVideoVisibilityUpdate()
     }
 
     func update(
@@ -382,7 +445,6 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         commentCount: Int,
         isLoading: Bool,
         isLoadingMore: Bool,
-        initialLoadComplete: Bool,
         showNoMoreComments: Bool,
         onReachBottom: @escaping () -> Void,
         onAvatarTap: @escaping (User) -> Void,
@@ -390,17 +452,22 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         onShowToast: @escaping (String, Bool) -> Void,
         onCommentTap: @escaping (Tweet) -> Void
     ) {
-        let oldIds = self.comments.map(\.mid)
-        let newIds = comments.map(\.mid)
+        let newRows: [Row]
+        if comments.isEmpty {
+            if commentCount > 0 {
+                newRows = isLoading ? [.status(.loading)] : []
+            } else {
+                newRows = [.status(.empty)]
+            }
+        } else {
+            newRows = comments.map { .comment($0.mid) }
+        }
+        let difference = newRows.difference(from: rows)
 
-        self.comments = comments
         self.parentTweet = parentTweet
         self.hproseInstance = hproseInstance
         self.commentsVideoCoordinator = commentsVideoCoordinator
-        self.commentCount = commentCount
-        self.isLoading = isLoading
         self.isLoadingMore = isLoadingMore
-        self.initialLoadComplete = initialLoadComplete
         self.showNoMoreComments = showNoMoreComments
         self.onReachBottom = onReachBottom
         self.onAvatarTap = onAvatarTap
@@ -410,75 +477,73 @@ private final class CommentListTableViewController: UIViewController, UITableVie
 
         tableView.backgroundColor = XTheme.background
         view.backgroundColor = XTheme.background
-        updateFooter()
+        if !difference.isEmpty {
+            let offset = tableView.contentOffset
+            let survivingRows = Set(newRows)
+            var anchor: (row: Row, distanceFromTop: CGFloat)?
+            // Query the old layout while its data source is still installed.
+            for indexPath in (tableView.indexPathsForVisibleRows ?? []).sorted() {
+                let row = rows[indexPath.row]
+                if survivingRows.contains(row) {
+                    anchor = (row, tableView.rectForRow(at: indexPath).minY - offset.y)
+                    break
+                }
+            }
 
-        let reloadedRows = oldIds != newIds || rowsNeedStatusReload
-        if reloadedRows {
-            tableView.reloadData()
+            UIView.performWithoutAnimation {
+                tableView.performBatchUpdates {
+                    self.comments = comments
+                    self.rows = newRows
+                    for change in difference {
+                        switch change {
+                        case .remove(let index, _, _):
+                            tableView.deleteRows(at: [IndexPath(row: index, section: 0)], with: .none)
+                        case .insert(let index, _, _):
+                            tableView.insertRows(at: [IndexPath(row: index, section: 0)], with: .none)
+                        }
+                    }
+                } completion: { [weak self] _ in
+                    guard let self else { return }
+                    // An appended page changes the previous last row's divider.
+                    // Update it after UIKit finishes installing rows, preserving
+                    // the cell and any active comment video controller.
+                    for case let cell as TweetTableViewCell in self.tableView.visibleCells {
+                        if let indexPath = self.tableView.indexPath(for: cell) {
+                            self.configure(cell, at: indexPath)
+                        }
+                    }
+                    self.scheduleCommentVideoVisibilityUpdate()
+                }
+                updateFooter()
+                tableView.layoutIfNeeded()
+
+                let targetY: CGFloat
+                if let anchor, let index = newRows.firstIndex(of: anchor.row) {
+                    targetY = tableView.rectForRow(at: IndexPath(row: index, section: 0)).minY - anchor.distanceFromTop
+                } else {
+                    // First comments replace a loading/empty row. Preserve the
+                    // position within the tweet instead of anchoring to that row.
+                    targetY = offset.y
+                }
+                // Removing rows can make the old position exceed the new bottom.
+                let minimumY = -tableView.adjustedContentInset.top
+                let maximumY = max(minimumY, tableView.contentSize.height - tableView.bounds.height + tableView.adjustedContentInset.bottom)
+                let boundedY = min(max(targetY, minimumY), maximumY)
+                if abs(tableView.contentOffset.y - boundedY) > 0.5 {
+                    tableView.setContentOffset(CGPoint(x: offset.x, y: boundedY), animated: false)
+                }
+            }
+            scheduleCommentVideoVisibilityUpdate()
         } else {
+            self.comments = comments
+            updateFooter()
             for cell in tableView.visibleCells {
                 if let tweetCell = cell as? TweetTableViewCell {
                     tweetCell.applyTheme()
                 }
             }
-        }
-
-        reportContentHeight(forceLayout: reloadedRows)
-        if reloadedRows {
-            scheduleCommentVideoVisibilityUpdate()
-        } else {
             updateCommentVideoVisibility()
         }
-    }
-
-    private var rowsNeedStatusReload: Bool {
-        comments.isEmpty
-    }
-
-    /// Display order, shared with Android `TweetDetailScreen` and Web `TweetDetail.vue`:
-    /// comments in hand win; otherwise the parent's `commentCount` decides whether an
-    /// empty list is worth waiting for. That counter is a convenience value and can
-    /// disagree with reality, so it only governs whether to *wait* — the page-0 fetch
-    /// runs regardless and fills the list if the count was wrong.
-    ///
-    /// A parent that reports comments but has none in hand (the loading row is capped at
-    /// a few seconds while the read can run longer, or the read failed) must not claim
-    /// "No comment yet" — that contradicts the count, so the row is simply absent.
-    private var rows: [Row] {
-        if comments.isEmpty {
-            if commentCount > 0 {
-                return isLoading ? [.status(.loading)] : []
-            }
-            return [.status(.empty)]
-        }
-        return comments.map { .comment($0) }
-    }
-
-    /// Publishes the table's full content height to SwiftUI, which sizes this
-    /// representable's frame.
-    ///
-    /// `forceLayout` is opt-in on purpose. The table is `isScrollEnabled = false` and
-    /// framed to its entire `contentSize`, so every row counts as visible and a
-    /// `layoutIfNeeded()` lays out the WHOLE comment list synchronously — O(n) in
-    /// comments, and it ran on all three callers. Two of them never needed it:
-    /// `viewDidLayoutSubviews` runs immediately after a layout pass, and the
-    /// `contentSize` KVO fires *because* of one (forcing layout there also re-entered
-    /// this method through its own notification). Only a row-set change genuinely has
-    /// to settle the new geometry before the height can be read.
-    ///
-    /// The unchanged-height guard closes the other half of the loop: publishing a
-    /// height invalidates the SwiftUI graph, which calls `updateUIViewController`,
-    /// which lands back here. Re-publishing an identical value kept that cycle alive
-    /// for no benefit.
-    private func reportContentHeight(forceLayout: Bool = false) {
-        if forceLayout {
-            tableView.layoutIfNeeded()
-        }
-        let minimumHeight: CGFloat = comments.isEmpty && !initialLoadComplete ? 148 : 1
-        let height = max(minimumHeight, tableView.contentSize.height)
-        guard abs(height - lastReportedContentHeight) > 0.5 else { return }
-        lastReportedContentHeight = height
-        onHeightChange?(height)
     }
 
     private func updateFooter() {
@@ -537,45 +602,51 @@ private final class CommentListTableViewController: UIViewController, UITableVie
     }
 
     func tableView(_ tableView: UITableView, cellForRowAt indexPath: IndexPath) -> UITableViewCell {
-        switch rows[indexPath.row] {
-        case .status(let state):
+        if case .status(let status) = rows[indexPath.row] {
             let cell = tableView.dequeueReusableCell(withIdentifier: CommentStatusCell.reuseIdentifier, for: indexPath) as? CommentStatusCell
-            cell?.configure(state: state)
+            cell?.configure(state: status)
             return cell ?? UITableViewCell()
+        }
 
-        case .comment(let comment):
-            guard let cell = tableView.dequeueReusableCell(
-                withIdentifier: TweetTableViewCell.reuseIdentifier,
-                for: indexPath
-            ) as? TweetTableViewCell else {
-                return UITableViewCell()
-            }
+        guard let cell = tableView.dequeueReusableCell(
+            withIdentifier: TweetTableViewCell.reuseIdentifier,
+            for: indexPath
+        ) as? TweetTableViewCell else {
+            return UITableViewCell()
+        }
 
-            if let hproseInstance, let parentTweet {
-                cell.configure(
-                    with: comment,
-                    hproseInstance: hproseInstance,
-                    isPinned: false,
-                    isLastItem: indexPath.row == comments.count - 1,
-                    parentViewController: self,
-                    leadingPadding: leadingPadding,
-                    trailingPadding: trailingPadding,
-                    rowWidth: tableView.bounds.width,
-                    videoCoordinator: nil,
-                    onAvatarTap: onAvatarTap,
-                    onTweetTap: onCommentTap,
-                    onShowLogin: onShowLogin,
-                    onShowToast: onShowToast,
-                    allowDeleteAll: false,
-                    commentParentTweet: parentTweet
-                )
-            }
-            return cell
+        configure(cell, at: indexPath)
+        return cell
+    }
+
+    private func configure(_ cell: TweetTableViewCell, at indexPath: IndexPath) {
+        let comment = comments[indexPath.row]
+        if let hproseInstance, let parentTweet {
+            cell.configure(
+                with: comment,
+                hproseInstance: hproseInstance,
+                isPinned: false,
+                isLastItem: indexPath.row == comments.count - 1,
+                parentViewController: self,
+                leadingPadding: leadingPadding,
+                trailingPadding: trailingPadding,
+                rowWidth: tableView.bounds.width,
+                videoCoordinator: nil,
+                onAvatarTap: onAvatarTap,
+                onTweetTap: onCommentTap,
+                onShowLogin: onShowLogin,
+                onShowToast: onShowToast,
+                allowDeleteAll: false,
+                commentParentTweet: parentTweet
+            )
         }
     }
 
     func tableView(_ tableView: UITableView, estimatedHeightForRowAt indexPath: IndexPath) -> CGFloat {
-        heightForRow(at: indexPath) ?? 220
+        // UIKit asks for estimates for the entire list. Only realized rows should
+        // pay for text measurement and the full deterministic height calculation.
+        if case .status = rows[indexPath.row] { return 148 }
+        return 220
     }
 
     func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {
@@ -584,22 +655,23 @@ private final class CommentListTableViewController: UIViewController, UITableVie
 
     private func heightForRow(at indexPath: IndexPath) -> CGFloat? {
         guard indexPath.row < rows.count else { return nil }
-        switch rows[indexPath.row] {
-        case .status:
-            return 148
-        case .comment(let comment):
-            return TweetTableViewController.calculateTweetHeight(
-                for: comment,
-                rowWidth: tableView.bounds.width > 0 ? tableView.bounds.width : UIScreen.main.bounds.width,
-                cellHorizontalPadding: leadingPadding + trailingPadding
-            )
-        }
+        if case .status = rows[indexPath.row] { return 148 }
+        return TweetTableViewController.calculateTweetHeight(
+            for: comments[indexPath.row],
+            rowWidth: tableView.bounds.width > 0 ? tableView.bounds.width : UIScreen.main.bounds.width,
+            cellHorizontalPadding: leadingPadding + trailingPadding
+        )
     }
 
     func tableView(_ tableView: UITableView, willDisplay cell: UITableViewCell, forRowAt indexPath: IndexPath) {
-        guard case .comment(let comment) = rows[indexPath.row] else { return }
+        guard indexPath.row < comments.count else { return }
+        let comment = comments[indexPath.row]
         if indexPath.row == comments.count - 1, hasSentReachBottomForCommentIds.insert(comment.mid).inserted {
-            onReachBottom?()
+            // willDisplay can run inside a representable update. Pagination changes
+            // SwiftUI state, so start it after UIKit finishes installing the rows.
+            DispatchQueue.main.async { [weak self] in
+                self?.onReachBottom?()
+            }
         }
         // UIKit is still installing this row here; querying visibleCells from this
         // callback triggers UITableViewAlertForVisibleCellsAccessDuringUpdate.
@@ -609,15 +681,19 @@ private final class CommentListTableViewController: UIViewController, UITableVie
     func tableView(_ tableView: UITableView, didEndDisplaying cell: UITableViewCell, forRowAt indexPath: IndexPath) {
         if let tweetCell = cell as? TweetTableViewCell {
             tweetCell.tweetContentView.setMediaVisible(false)
+            if let commentId = tweetCell.tweetId {
+                hasSentReachBottomForCommentIds.remove(commentId)
+                commentsVideoCoordinator?.reportVideoNotVisible(commentId: commentId)
+            }
         }
-        guard indexPath.row < comments.count else { return }
-        commentsVideoCoordinator?.reportVideoNotVisible(commentId: comments[indexPath.row].mid)
     }
 
     override func viewDidLayoutSubviews() {
         super.viewDidLayoutSubviews()
+        if needsHeaderLayout || headerHostingController?.view.frame.width != tableView.bounds.width {
+            layoutHeader()
+        }
         updateFooter()
-        reportContentHeight()
         scheduleCommentVideoVisibilityUpdate()
     }
 
@@ -655,8 +731,12 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         guard !isVisibilityUpdateScheduled else { return }
         guard view.window != nil, let parentTweet else { return }
         guard let window = view.window else { return }
-        let visibleRect = window.bounds
+        let visibleRect = tableView.convert(tableView.bounds, to: window).intersection(window.bounds)
         var reportedNow = Set<String>()
+
+        if let header = tableView.tableHeaderView {
+            updateAttachmentVideoVisibility(in: header, visibleRect: visibleRect, window: window)
+        }
 
         for cell in tableView.visibleCells {
             guard let tweetCell = cell as? TweetTableViewCell,
@@ -664,7 +744,7 @@ private final class CommentListTableViewController: UIViewController, UITableVie
                   indexPath.row < comments.count else { continue }
 
             let comment = comments[indexPath.row]
-            let cellFrame = tweetCell.convert(tweetCell.bounds, to: nil)
+            let cellFrame = tweetCell.convert(tweetCell.bounds, to: window)
             let visibleHeight = max(0, cellFrame.intersection(visibleRect).height)
             let ratio = cellFrame.height > 0 ? visibleHeight / cellFrame.height : 0
             let isVisible = ratio > 0
@@ -702,6 +782,28 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         lastReportedVideoCommentIds.removeAll()
     }
 
+    private func updateAttachmentVideoVisibility(in view: UIView, visibleRect: CGRect, window: UIWindow) {
+        if let marker = view as? DetailAttachmentVideoMarker.MarkerView {
+            let frame = marker.convert(marker.bounds, to: window)
+            let visibleHeight = max(0, frame.intersection(visibleRect).height)
+            let ratio = frame.height > 0 ? visibleHeight / frame.height : 0
+            if ratio > 0 {
+                commentsVideoCoordinator?.reportAttachmentVideoVisible(
+                    attachmentIndex: marker.attachmentIndex,
+                    videoMid: marker.videoMid,
+                    visibilityRatio: ratio,
+                    yPosition: frame.minY
+                )
+            } else {
+                commentsVideoCoordinator?.reportAttachmentVideoNotVisible(attachmentIndex: marker.attachmentIndex)
+            }
+            return
+        }
+        for subview in view.subviews {
+            updateAttachmentVideoVisibility(in: subview, visibleRect: visibleRect, window: window)
+        }
+    }
+
     private func firstVideoAttachment(in comment: Tweet) -> (index: Int, attachment: MimeiFileType)? {
         guard let attachments = comment.attachments else { return nil }
         for (index, attachment) in attachments.enumerated() where attachment.type == .video || attachment.type == .hls_video {
@@ -713,7 +815,7 @@ private final class CommentListTableViewController: UIViewController, UITableVie
 
 @available(iOS 16.0, *)
 private final class CommentStatusCell: UITableViewCell {
-    enum State {
+    enum State: Hashable {
         case loading
         case empty
     }

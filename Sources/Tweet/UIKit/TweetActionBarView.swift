@@ -11,6 +11,31 @@ import SwiftUI
 import Combine
 import AVFoundation
 
+/// Preview for tweets without media; nil keeps the existing app-image fallback.
+@MainActor
+func loadTweetAuthorSharePreview(for tweet: Tweet) async -> UIImage? {
+    let author = tweet.author ?? User.getInstance(mid: tweet.authorId)
+    let avatarId = author.avatar
+    let avatarURL = author.avatarUrl.flatMap { URL(string: $0) }
+
+    // Snapshot the author before moving cache reads and image decoding off main.
+    return await Task.detached(priority: .userInitiated) { () -> UIImage? in
+        guard let avatarId else { return nil }
+        if let cached = ImageCacheManager.shared.getCachedCompressedImage(forMid: "avatar_\(avatarId)") {
+            return cached
+        }
+        guard let avatarURL else { return nil }
+        var request = URLRequest(url: avatarURL)
+        request.timeoutInterval = Constants.IMAGE_LOAD_TIMEOUT
+        request.cachePolicy = .returnCacheDataElseLoad
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let response = response as? HTTPURLResponse,
+              (200...299).contains(response.statusCode),
+              let image = UIImage(data: data) else { return nil }
+        return image.preparingForDisplay()
+    }.value
+}
+
 /// Runs `work`, returning its result, or nil once `timeout` elapses.
 ///
 /// `work` runs unstructured and is deliberately *not* awaited when the deadline
@@ -876,10 +901,10 @@ class TweetActionBarView: UIView, UIAdaptivePresentationControllerDelegate {
         }
     }
 
-    /// Load attachment preview image (first image or video thumbnail)
+    /// Load media preview, or the author's avatar when there are no attachments.
     private func loadAttachmentPreviewImage(for tweet: Tweet, hproseInstance: HproseInstance) async -> UIImage? {
         guard let sourceTweet = await resolveSourceTweetWithAttachments(tweet: tweet, hproseInstance: hproseInstance) else {
-            return nil
+            return await loadTweetAuthorSharePreview(for: tweet)
         }
 
         guard let firstAttachment = sourceTweet.attachments?.first else {

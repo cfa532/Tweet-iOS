@@ -54,10 +54,19 @@ struct EmbeddedTweetView: View, @MainActor Equatable {
             HStack(alignment: .center, spacing: 6) {
                 Group {
                     if let user = tweet.author {
-                        NavigationLink(value: user) {
-                            Avatar(user: user, size: 32)
+                        if let onAvatarTapInProfile {
+                            Button {
+                                onAvatarTapInProfile(user)
+                            } label: {
+                                Avatar(user: user, size: 32)
+                            }
+                            .buttonStyle(PlainButtonStyle())
+                        } else {
+                            NavigationLink(value: user) {
+                                Avatar(user: user, size: 32)
+                            }
+                            .buttonStyle(PlainButtonStyle())
                         }
-                        .buttonStyle(PlainButtonStyle())
                     } else {
                         Circle()
                             .fill(Color.gray.opacity(0.3))

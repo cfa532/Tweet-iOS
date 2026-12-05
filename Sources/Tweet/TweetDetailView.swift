@@ -1570,47 +1570,31 @@ struct TweetDetailView: View {
             // A missing original is shown as a placeholder inside the tweet (see tweetContent);
             // replacing the whole screen with an error left the reader with no way back.
             VStack(spacing: 0) {
-                ScrollView {
-                    LazyVStack(spacing: 0) {
-                        VStack(spacing: 0) {
-                            mediaSection
-                            tweetHeader
-                            documentsSection
-                            tweetContent
-                            actionButtons
-                        }
-                        .padding(.bottom, 8)
-                        .background(XTheme.backgroundColor)
-
-                        commentsListView
-                            .padding(.leading, -4)
+                commentsListView
+                    .appRefreshable {
+                        await runCappedPullRefresh()
                     }
-                }
-                .coordinateSpace(name: "commentsScroll")
-                .appRefreshable {
-                    await runCappedPullRefresh()
-                }
-                .safeAreaInset(edge: .top, spacing: 0) {
-                    // Floating navigation bar — pure UIKit, driven directly by KVO.
-                    // Using safeAreaInset (instead of a ZStack overlay) so the
-                    // ScrollView's pull-to-refresh spinner appears below the nav bar
-                    // rather than being hidden behind it.
-                    NavBarOverlay(onBack: { dismiss() })
-                        .frame(height: 44)
-                }
-                .overlay(alignment: .top) {
-                    // Bottom bar scroll tracker — placed outside ScrollView to properly find it
-                    BottomBarScrollTracker { offset, delta, isAtBottom, isInteracting in
-                        if isDetailScrollInteractionActive != isInteracting {
-                            isDetailScrollInteractionActive = isInteracting
-                            if !isInteracting {
-                                mountNativePlaybackSurfaceIfReady()
+                    .safeAreaInset(edge: .top, spacing: 0) {
+                        // Floating navigation bar — pure UIKit, driven directly by KVO.
+                        // Using safeAreaInset (instead of a ZStack overlay) so the
+                        // table's pull-to-refresh spinner appears below the nav bar
+                        // rather than being hidden behind it.
+                        NavBarOverlay(onBack: { dismiss() })
+                            .frame(height: 44)
+                    }
+                    .overlay(alignment: .top) {
+                        // Observe the table that owns scrolling for the entire detail screen.
+                        BottomBarScrollTracker { offset, delta, isAtBottom, isInteracting in
+                            if isDetailScrollInteractionActive != isInteracting {
+                                isDetailScrollInteractionActive = isInteracting
+                                if !isInteracting {
+                                    mountNativePlaybackSurfaceIfReady()
+                                }
                             }
+                            handleScrollOffsetChange(offset, delta: delta, isAtBottom: isAtBottom)
                         }
-                        handleScrollOffsetChange(offset, delta: delta, isAtBottom: isAtBottom)
+                        .frame(width: 0, height: 0)
                     }
-                    .frame(width: 0, height: 0)
-                }
 
                 // ReplyEditor as a component at the bottom
                 if showReplyEditor {
@@ -1626,7 +1610,7 @@ struct TweetDetailView: View {
                         initialExpanded: shouldShowExpandedReply
                     )
                     // Reserve a constant footprint so showing/hiding the bottom bar cannot resize
-                    // the ScrollView during an active gesture. Offset preserves the previous visual
+                    // the table during an active gesture. Offset preserves the previous visual
                     // position without changing layout or the visible tweet's content offset.
                     .padding(.bottom, 48)
                     .offset(y: isNavigationBarVisible ? 0 : 40)
@@ -1907,17 +1891,8 @@ struct TweetDetailView: View {
                 }
 
                 if !audioAttachments.isEmpty || !mediaAttachments.isEmpty {
-                    // Deliberately NOT a LazyVStack. It holds at most two children — the
-                    // audio player and the media column — so laziness saves nothing, and
-                    // being lazy inside the detail ScrollView costs correctness: once the
-                    // comments are scrolled to the bottom this column sits far outside the
-                    // realized window and gets discarded. Dragging back re-realizes it, and
-                    // SwiftUI re-resolves the scroll geometry in that same CA commit
-                    // (HostingScrollView.updateContext) and re-applies a contentOffset
-                    // anchored to the content it just rebuilt — a ~1765pt jump back up to
-                    // the media grid, mid-drag, on a tweet with a tall media column.
-                    // DetailMediaColumnLayout needs every subview to compute the layout
-                    // anyway, so nothing here was ever actually deferred.
+                    // The table header stays mounted while comments reuse their cells,
+                    // keeping the native playback controller and media geometry stable.
                     VStack(spacing: 1) {
                         if !audioAttachments.isEmpty {
                             CompactAudioPlaylistPlayer(
@@ -1950,11 +1925,14 @@ struct TweetDetailView: View {
                                                     shouldLoad: attachment.mid == firstMainTweetVideoToAutoplay?.mid,
                                                     shouldMountNativePlaybackSurface: shouldMountNativePlaybackSurface
                                                 )
-                                                .trackAttachmentVideoVisibility(
-                                                    attachmentIndex: origIdx,
-                                                    videoMid: attachment.mid,
-                                                    coordinator: commentsVideoCoordinator,
-                                                    scrollCoordinateSpace: "commentsScroll"
+                                                .background(
+                                                    DetailAttachmentVideoMarker(
+                                                        attachmentIndex: origIdx,
+                                                        videoMid: attachment.mid
+                                                    )
+                                                    .onDisappear {
+                                                        commentsVideoCoordinator.reportAttachmentVideoNotVisible(attachmentIndex: origIdx)
+                                                    }
                                                 )
                                             }
                                         } else {
@@ -2022,7 +2000,9 @@ struct TweetDetailView: View {
     private var tweetHeader: some View {
         HStack(alignment: .top, spacing: 0) {
             if let user = displayTweet.displayedAuthor {
-                NavigationLink(value: user) {
+                Button {
+                    selectedCommentUserForNavigation = user
+                } label: {
                     Avatar(user: user)
                 }
                 .buttonStyle(PlainButtonStyle())
@@ -2124,7 +2104,8 @@ struct TweetDetailView: View {
                             tweet: orig,
                             isPinned: false,
                             onTap: { selectedEmbeddedTweetForNavigation = $0 },
-                            isEmbedded: true
+                            isEmbedded: true,
+                            onAvatarTapInProfile: { selectedCommentUserForNavigation = $0 }
                         )
                     }
                     .padding(.horizontal)
@@ -2165,6 +2146,15 @@ struct TweetDetailView: View {
     
     private var commentsListView: some View {
         CommentListUIKitView(
+            header: VStack(spacing: 0) {
+                mediaSection
+                tweetHeader
+                documentsSection
+                tweetContent
+                actionButtons
+            }
+            .padding(.bottom, 8)
+            .background(XTheme.backgroundColor),
             comments: $comments,
             parentTweet: displayTweet,
             commentFetcher: { page, size in

@@ -713,8 +713,8 @@ struct TweetActionButtonsView: View {
         print("DEBUG: [SHARE] isFullScreen: \(isFullScreen), currentMediaIndex: \(currentMediaIndex?.description ?? "nil")")
         
         guard let sourceTweet = await resolveSourceTweetWithAttachments() else {
-            print("DEBUG: [SHARE] No source tweet with attachments found")
-            return nil
+            print("DEBUG: [SHARE] No attachments; loading author avatar")
+            return await loadTweetAuthorSharePreview(for: tweet)
         }
         
         print("DEBUG: [SHARE] Source tweet found: \(sourceTweet.mid), attachments: \(sourceTweet.attachments?.count ?? 0)")
