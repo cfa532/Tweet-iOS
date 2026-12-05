@@ -5088,14 +5088,12 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     private func retryVideoLoad(isAutomatic: Bool = false) {
         guard isVideoAttachment else { return }
-        #if targetEnvironment(macCatalyst)
         // Author-route updates reach the retained feed cell after detail has
         // borrowed its player. A feed retry would destroy the item detail is
         // playing; playback recovery belongs to the current owner.
         if let mid = attachment?.mid, let player, isOwnedByDetail(player, mid: mid) {
             return
         }
-        #endif
 
         print("\(logPrefix) 🔄 \(isAutomatic ? "Automatic" : "Manual") video retry")
         if !isAutomatic {
