@@ -22,10 +22,31 @@ class LightweightVideoPlayerView: UIView {
 
     private var player: AVPlayer? {
         didSet {
-            playerLayer?.player = player
+            updateLayerPlayer()
             setupPlayerObserver()
             observeReadyForDisplay()
         }
+    }
+
+    private func updateLayerPlayer() {
+        #if targetEnvironment(macCatalyst)
+        playerLayer?.player = window == nil ? nil : player
+        #else
+        playerLayer?.player = ProcessInfo.processInfo.isiOSAppOnMac && window == nil ? nil : player
+        #endif
+    }
+
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        // On Mac, the outgoing detail layer must release the shared player's
+        // video output, and the returning feed layer must attach it again.
+        #if targetEnvironment(macCatalyst)
+        updateLayerPlayer()
+        #else
+        if ProcessInfo.processInfo.isiOSAppOnMac {
+            updateLayerPlayer()
+        }
+        #endif
     }
     
     override init(frame: CGRect) {
@@ -147,6 +168,12 @@ struct LightweightVideoPlayer: UIViewRepresentable {
     
     func updateUIView(_ uiView: LightweightVideoPlayerView, context: Context) {
         uiView.setPlayer(player)
+    }
+
+    static func dismantleUIView(_ uiView: LightweightVideoPlayerView, coordinator: ()) {
+        // SwiftUI can retain the UIView after removing its playback surface.
+        // Detach only this layer; the feed still owns the running AVPlayer.
+        uiView.setPlayer(nil)
     }
 }
 
