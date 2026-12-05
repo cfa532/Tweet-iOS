@@ -45,6 +45,13 @@ struct CommentListUIKitView<Header: View>: View {
     var body: some View {
         CommentListTableRepresentable(
             header: AnyView(header
+                .overlay(alignment: .bottom) {
+                    if !comments.isEmpty {
+                        Rectangle()
+                            .fill(Color(uiColor: XTheme.border).opacity(0.7))
+                            .frame(height: 1)
+                    }
+                }
                 .environmentObject(hproseInstance)
                 .environmentObject(ThemeManager.shared)
                 .desktopButtonStyle()),
