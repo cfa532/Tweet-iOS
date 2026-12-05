@@ -257,6 +257,7 @@
 "No image to download" = "ダウンロードする画像がありません";
 "Photo library access denied" = "フォトライブラリへのアクセスが拒否されました";
 "Image saved to Photos" = "画像がフォトに保存されました";
+"Image saved to Downloads" = "画像がダウンロードフォルダに保存されました";
 "Failed to save image" = "画像の保存に失敗しました";
 "Loading chat..." = "チャットを読み込み中...";
 "Receipt ID: %@" = "受信者ID: %@";

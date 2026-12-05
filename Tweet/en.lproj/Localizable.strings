@@ -293,6 +293,7 @@
 "No image to download" = "No image to download";
 "Photo library access denied" = "Photo library access denied";
 "Image saved to Photos" = "Image saved to Photos";
+"Image saved to Downloads" = "Image saved to Downloads";
 "Failed to save image" = "Failed to save image";
 "Loading chat..." = "Loading chat...";
 "Receipt ID: %@" = "Receipt ID: %@";

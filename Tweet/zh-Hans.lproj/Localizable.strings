@@ -260,6 +260,7 @@
 "No image to download" = "没有可下载的图片";
 "Photo library access denied" = "相册访问被拒绝";
 "Image saved to Photos" = "图片已保存到相册";
+"Image saved to Downloads" = "图片已保存到下载文件夹";
 "Failed to save image" = "图片保存失败";
 "Login failed. Please try again." = "登录失败。请重试。";
 "Loading chat..." = "正在加载聊天...";
