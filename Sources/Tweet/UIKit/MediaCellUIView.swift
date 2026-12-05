@@ -3958,14 +3958,13 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         videoOutputAttachedItem = item
     }
 
-    /// Unified frame capture: tries up to 4 sources in priority order for temporary cover rendering.
+    /// Unified frame capture for temporary cover rendering.
     /// Returns `true` if a usable frame was obtained (captured fresh or restored from cached media thumbnail).
     ///
     /// Priority order:
     /// 1. If `imageView.image` already set → save to cache → return true
     /// 2. Video output (AVPlayerItemVideoOutput) — highest quality, requires readyToPlay
-    /// 3. Layer snapshot (UIGraphicsImageRenderer) — works before readyToPlay
-    /// 4. Cached-media thumbnail fallback (SharedAssetCache) → restore into imageView → return true
+    /// 3. Cached-media thumbnail fallback (SharedAssetCache) → restore into imageView → return true
     ///
     /// - Parameters:
     ///   - useVideoOutput: Set `false` for stuck players (status unknown) where video output won't work.
@@ -4075,35 +4074,9 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             }
         }
 
-        // Async callers are on scroll/playback-sensitive paths. Avoid falling
-        // through to layer.render, which is synchronous and can block scrolling.
-        if async {
-            if let cached = SharedAssetCache.shared.cachedThumbnail(for: mid) {
-                imageView.image = cached
-                return true
-            }
-            return false
-        }
-
-        // Priority 3: Layer snapshot — captures whatever the player layer is currently showing.
-        // Works even before readyToPlay (onReadyForDisplay fires before status transitions).
-        if videoPlayerView.isLayerReadyForDisplay, !videoPlayerView.isHidden,
-           videoPlayerView.bounds.width > 0, videoPlayerView.bounds.height > 0 {
-            let renderer = UIGraphicsImageRenderer(bounds: videoPlayerView.bounds)
-            let snapshot = renderer.image { ctx in
-                videoPlayerView.layer.render(in: ctx.cgContext)
-            }
-            if !isInvalidVideoCover(snapshot) {
-                // Diagnostic: CALayer.render(in:) does not draw AVPlayerLayer video, so this
-                // snapshot is suspected to be the flat systemGray5 backdrop (the grey tile).
-                DiagnosticLog.error("video-cover", "layer-snapshot cover saved mid=\(mid.prefix(8)) async=\(async) visible=\(isVisible) state=\(videoCellState) hasOutput=\(videoOutput != nil) rendered=\(hasRenderedFrameForCurrentPlayer)")
-                imageView.image = snapshot
-                SharedAssetCache.shared.updateCachedThumbnail(snapshot, for: mid)
-                return true
-            }
-        }
-
-        // Priority 4: Restore cached-media thumbnail poster if available.
+        // AVPlayerLayer video is not captured by CALayer.render(in:); that only
+        // cached the gray backing view when no decoded frame was available.
+        // Priority 3: Restore cached-media thumbnail poster if available.
         guard allowCachedFallback else { return false }
         if let cached = SharedAssetCache.shared.cachedThumbnail(for: mid) {
             imageView.image = cached
