@@ -522,13 +522,15 @@ struct DetailMediaCell: View {
     @State private var foregroundObserver: NSObjectProtocol? = nil // Observer for app foreground events
     @State private var imageCacheObserver: NSObjectProtocol? = nil
     @State private var originalImageTask: Task<Void, Never>? = nil
+    let onShowToast: ((String, Bool) -> Void)?
     
-    init(parentTweet: Tweet, attachmentIndex: Int, aspectRatio: Float = 1.0, shouldLoadVideo: Bool = false, showMuteButton: Bool = true) {
+    init(parentTweet: Tweet, attachmentIndex: Int, aspectRatio: Float = 1.0, shouldLoadVideo: Bool = false, showMuteButton: Bool = true, onShowToast: ((String, Bool) -> Void)? = nil) {
         self.parentTweet = parentTweet
         self.attachmentIndex = attachmentIndex
         self.aspectRatio = aspectRatio
         self.shouldLoadVideo = shouldLoadVideo
         self.showMuteButton = showMuteButton
+        self.onShowToast = onShowToast
     }
     
     private var attachment: MimeiFileType {
@@ -614,6 +616,19 @@ struct DetailMediaCell: View {
                             }
                         }
                     }
+                    #if targetEnvironment(macCatalyst)
+                    .onLongPressGesture {
+                        let fileName = attachment.fileName
+                        Task { @MainActor in
+                            do {
+                                try await OriginalImageDownload.save(from: url, fileName: fileName)
+                                onShowToast?(NSLocalizedString("Image saved to Downloads", comment: "Mac image save success"), false)
+                            } catch {
+                                onShowToast?(NSLocalizedString("Failed to save image", comment: "Image save error"), true)
+                            }
+                        }
+                    }
+                    #endif
                 default:
                     // Documents are shown in DocumentAttachmentsView, not in detail media viewer
                     Color.gray.opacity(0.2)
@@ -1947,7 +1962,15 @@ struct TweetDetailView: View {
                                                 attachmentIndex: origIdx,
                                                 aspectRatio: Float(ar),
                                                 shouldLoadVideo: false,
-                                                showMuteButton: false
+                                                showMuteButton: false,
+                                                onShowToast: { message, isError in
+                                                    toastMessage = message
+                                                    toastIsError = isError
+                                                    showToast = true
+                                                    DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                                        showToast = false
+                                                    }
+                                                }
                                             )
                                             .contentShape(Rectangle())
                                             .onTapGesture {

@@ -958,6 +958,49 @@ struct MediaBrowserView: View {
     }
 }
 
+#if targetEnvironment(macCatalyst)
+// Share the original-file save between inline detail images and the fullscreen browser.
+enum OriginalImageDownload {
+    static func save(from originalURL: URL, fileName: String?) async throws {
+        // Download the original MID, not the displayed preview or a re-encoded image.
+        try await Task.detached(priority: .userInitiated) {
+            let (temporaryURL, response) = try await URLSession.shared.download(from: originalURL)
+            defer { try? FileManager.default.removeItem(at: temporaryURL) }
+            guard let httpResponse = response as? HTTPURLResponse,
+                  (200..<300).contains(httpResponse.statusCode) else {
+                throw URLError(.badServerResponse)
+            }
+
+            let downloads = try FileManager.default.url(
+                for: .downloadsDirectory,
+                in: .userDomainMask,
+                appropriateFor: nil,
+                create: false
+            )
+            var name = ((fileName ?? response.suggestedFilename ?? originalURL.lastPathComponent) as NSString).lastPathComponent
+            if (name as NSString).pathExtension.isEmpty,
+               let mimeType = response.mimeType,
+               let ext = UTType(mimeType: mimeType)?.preferredFilenameExtension {
+                name = (name as NSString).appendingPathExtension(ext) ?? name
+            }
+            var destination = downloads.appendingPathComponent(name)
+            let stem = (name as NSString).deletingPathExtension
+            let ext = (name as NSString).pathExtension
+            var copyNumber = 1
+            while FileManager.default.fileExists(atPath: destination.path) {
+                let copyName = "\(stem) (\(copyNumber))"
+                destination = downloads.appendingPathComponent(copyName)
+                if !ext.isEmpty {
+                    destination.appendPathExtension(ext)
+                }
+                copyNumber += 1
+            }
+            try FileManager.default.moveItem(at: temporaryURL, to: destination)
+        }.value
+    }
+}
+#endif
+
 // MARK: - Image State
 enum ImageState {
     case loading
@@ -996,41 +1039,7 @@ struct ImageViewWithPlaceholder: View {
         let fileName = originalFileName
         Task { @MainActor in
             do {
-                // Download the original MID, not the displayed preview or a re-encoded image.
-                try await Task.detached(priority: .userInitiated) {
-                    let (temporaryURL, response) = try await URLSession.shared.download(from: originalURL)
-                    defer { try? FileManager.default.removeItem(at: temporaryURL) }
-                    guard let httpResponse = response as? HTTPURLResponse,
-                          (200..<300).contains(httpResponse.statusCode) else {
-                        throw URLError(.badServerResponse)
-                    }
-
-                    let downloads = try FileManager.default.url(
-                        for: .downloadsDirectory,
-                        in: .userDomainMask,
-                        appropriateFor: nil,
-                        create: false
-                    )
-                    var name = ((fileName ?? response.suggestedFilename ?? originalURL.lastPathComponent) as NSString).lastPathComponent
-                    if (name as NSString).pathExtension.isEmpty,
-                       let mimeType = response.mimeType,
-                       let ext = UTType(mimeType: mimeType)?.preferredFilenameExtension {
-                        name = (name as NSString).appendingPathExtension(ext) ?? name
-                    }
-                    var destination = downloads.appendingPathComponent(name)
-                    let stem = (name as NSString).deletingPathExtension
-                    let ext = (name as NSString).pathExtension
-                    var copyNumber = 1
-                    while FileManager.default.fileExists(atPath: destination.path) {
-                        let copyName = "\(stem) (\(copyNumber))"
-                        destination = downloads.appendingPathComponent(copyName)
-                        if !ext.isEmpty {
-                            destination.appendPathExtension(ext)
-                        }
-                        copyNumber += 1
-                    }
-                    try FileManager.default.moveItem(at: temporaryURL, to: destination)
-                }.value
+                try await OriginalImageDownload.save(from: originalURL, fileName: fileName)
                 showDownloadToast(message: NSLocalizedString("Image saved to Downloads", comment: "Mac image save success"))
             } catch {
                 showDownloadToast(message: NSLocalizedString("Failed to save image", comment: "Image save error"))

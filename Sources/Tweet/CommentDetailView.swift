@@ -378,7 +378,15 @@ struct CommentDetailView: View {
                             attachmentIndex: index,
                             aspectRatio: attachments[index].aspectRatio ?? 16.0/9.0,
                             shouldLoadVideo: index == selectedMediaIndex, // Only load current video
-                            showMuteButton: false
+                            showMuteButton: false,
+                            onShowToast: { message, isError in
+                                toastMessage = message
+                                toastType = isError ? .error : .success
+                                showToast = true
+                                DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                    showToast = false
+                                }
+                            }
                         )
                         .tag(index)
                     }
