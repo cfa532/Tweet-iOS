@@ -112,11 +112,11 @@ class TweetTableViewController: UITableViewController {
     // Bottom pull-to-load state (manual pull past bottom edge)
     private var isBottomPullActive: Bool = false
     private var bottomPullThreshold: CGFloat = 50
-    // Trigger load-more when this many regular rows remain below the viewport (= 1 page).
-    private let loadMoreTriggerRows = 10
+    // Trigger load-more when fewer than five rows remain below the viewport.
+    private let loadMoreTriggerRows = 5
     // Match Android's profile opening policy: page beyond page 0 only when fewer
     // than five regular tweets are available to render. User-driven scrolling
-    // continues to use the normal one-page runway below.
+    // continues to use the normal five-row runway below.
     private let minimumProfileTweetsForInitialFill = 5
     private var autoLoadMoreCountDuringCurrentScrollGesture: Int = 0
     private let maxAutoLoadMorePerScrollGesture: Int = 2
@@ -2155,7 +2155,7 @@ class TweetTableViewController: UITableViewController {
         let avgRowHeight: CGFloat = 250
         let leadTimeSeconds: CGFloat = 1.2
         let velocityRows = Int(ceil(velocity / avgRowHeight * leadTimeSeconds))
-        return max(loadMoreTriggerRows, min(velocityRows, 40))
+        return max(loadMoreTriggerRows, min(velocityRows, 10))
     }
 
     private var needsHeaderUpdate = false
@@ -3282,9 +3282,9 @@ class TweetTableViewController: UITableViewController {
             triggerDirectionalImagePreloadDuringScroll(now: now)
         }
 
-        // Auto-load next page when 1 page worth of rows remains below the viewport.
+        // Auto-load the next page when fewer than five rows remain below the viewport.
         // Row-count threshold adapts to tweet height: tall media tweets give more pixel
-        // runway; short text tweets still guarantee one full page of buffer.
+        // runway; fast scrolling widens the trigger to at most ten rows.
         let contentHeight = scrollView.contentSize.height
         let scrollViewHeight = scrollView.frame.size.height
         let contentInsetBottom = scrollView.contentInset.bottom
