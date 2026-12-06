@@ -867,3 +867,16 @@
 "Video saved to Photos" = "動画がフォトに保存されました";
 "Video saved to Downloads" = "動画がダウンロードフォルダに保存されました";
 "Failed to save video" = "動画の保存に失敗しました";
+
+/* Embedded tweet editor */
+"Embed Tweet" = "ツイートを埋め込む";
+"Tweet ID" = "ツイート ID";
+"User ID (optional)" = "ユーザー ID（任意）";
+"Add Embed" = "埋め込みを追加";
+"Edit Embedded Tweet" = "埋め込みツイートを編集";
+"Remove Embedded Tweet" = "埋め込みツイートを削除";
+"The embedded tweet of a forwarded comment cannot be changed." = "転送されたコメントの埋め込みツイートは変更できません。";
+"Enter a valid tweet ID and user ID." = "有効なツイート ID とユーザー ID を入力してください。";
+"A tweet cannot embed itself." = "ツイート自体を埋め込むことはできません。";
+"The tweet does not belong to this user." = "このツイートは指定されたユーザーのものではありません。";
+"This server does not support editing embedded tweets yet." = "このサーバーは埋め込みツイートの編集にまだ対応していません。";

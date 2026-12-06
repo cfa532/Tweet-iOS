@@ -869,3 +869,16 @@
 "Video saved to Photos" = "Video saved to Photos";
 "Video saved to Downloads" = "Video saved to Downloads";
 "Failed to save video" = "Failed to save video";
+
+/* Embedded tweet editor */
+"Embed Tweet" = "Embed Tweet";
+"Tweet ID" = "Tweet ID";
+"User ID (optional)" = "User ID (optional)";
+"Add Embed" = "Add Embed";
+"Edit Embedded Tweet" = "Edit Embedded Tweet";
+"Remove Embedded Tweet" = "Remove Embedded Tweet";
+"The embedded tweet of a forwarded comment cannot be changed." = "The embedded tweet of a forwarded comment cannot be changed.";
+"Enter a valid tweet ID and user ID." = "Enter a valid tweet ID and user ID.";
+"A tweet cannot embed itself." = "A tweet cannot embed itself.";
+"The tweet does not belong to this user." = "The tweet does not belong to this user.";
+"This server does not support editing embedded tweets yet." = "This server does not support editing embedded tweets yet.";

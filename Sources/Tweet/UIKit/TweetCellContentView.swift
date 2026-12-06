@@ -548,6 +548,26 @@ class TweetCellContentView: UIView {
             loadAuthorIfNeeded(tweet: originalTweet, hproseInstance: hproseInstance)
         }
 
+        // Embed edits change the row's structure, unlike the counts observed by
+        // its subviews. Reconfigure when that reference changes, including while
+        // this feed is behind a detail editor or when the row is pinned.
+        var reference = TweetEmbedEdit(tweetId: tweet.originalTweetId ?? "", authorId: tweet.originalAuthorId ?? "")
+        tweet.objectWillChange
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self, weak tweet, weak parentViewController] _ in
+                guard let self, let tweet, let parentViewController else { return }
+                let updated = TweetEmbedEdit(tweetId: tweet.originalTweetId ?? "", authorId: tweet.originalAuthorId ?? "")
+                guard updated != reference else { return }
+                reference = updated
+                self.currentTweetId = nil
+                self.configure(tweet: tweet, hproseInstance: hproseInstance,
+                               isPinned: isPinned, isLastItem: isLastItem,
+                               parentViewController: parentViewController, allowDeleteAll: allowDeleteAll,
+                               commentParentTweet: commentParentTweet, savedParentTweetId: savedParentTweetId)
+                self.onContentDidChangeHeightAsync?()
+            }
+            .store(in: &cancellables)
+
         // No deferred layout needed — Phase 3 media grid is pure UIKit with synchronous sizing
     }
 

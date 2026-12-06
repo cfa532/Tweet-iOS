@@ -874,3 +874,16 @@
 "Video saved to Photos" = "视频已保存到相册";
 "Video saved to Downloads" = "视频已保存到下载文件夹";
 "Failed to save video" = "视频保存失败";
+
+/* Embedded tweet editor */
+"Embed Tweet" = "嵌入推文";
+"Tweet ID" = "推文 ID";
+"User ID (optional)" = "用户 ID（可选）";
+"Add Embed" = "添加嵌入推文";
+"Edit Embedded Tweet" = "编辑嵌入推文";
+"Remove Embedded Tweet" = "移除嵌入推文";
+"The embedded tweet of a forwarded comment cannot be changed." = "无法更改转发评论中的嵌入推文。";
+"Enter a valid tweet ID and user ID." = "请输入有效的推文 ID 和用户 ID。";
+"A tweet cannot embed itself." = "推文不能嵌入自身。";
+"The tweet does not belong to this user." = "该推文不属于此用户。";
+"This server does not support editing embedded tweets yet." = "此服务器尚不支持编辑嵌入推文。";

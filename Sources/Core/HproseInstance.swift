@@ -2044,6 +2044,48 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         return nil
     }
     
+    /// Match TweetWeb's editor: author read, app-entry reads, then tweet providers.
+    /// Each route must return the tweet; an advertised or healthy node alone is
+    /// not proof that it holds this File MiMei's committed version.
+    func tweetForEmbedding(tweetId: String, authorId: String?) async throws -> Tweet? {
+        guard !TweetDeletionRegistry.shared.isDeleted(tweetId) else { return nil }
+        let author: User?
+        if let authorId {
+            author = try? await fetchUserForDetail(authorId)
+        } else {
+            author = nil
+            _ = try await findEntryIP()
+        }
+        let (appUserID, authorRoute, resolvedAuthorID, authorHostID) = await MainActor.run {
+            (self.appUser.mid, author?.baseUrl?.absoluteString, author?.mid, author?.hostIds?.first)
+        }
+        var result = await fetchTweetFromRoutes(
+            authorRoute.map { [$0] } ?? [], tweetId: tweetId, authorId: resolvedAuthorID,
+            appUserID: appUserID, authorHostID: authorHostID
+        )
+        if result == nil {
+            // TweetWeb tries its entry before discovering tweet providers. Race
+            // the app's advertised entry addresses with actual reads so a node
+            // that serves the author but lacks this tweet cannot win on health.
+            let entryRoutes = lastInitializationAddresses.map { Gadget.entryIPCandidates(from: $0) }
+                ?? [Self.baseUrl.absoluteString]
+            result = await fetchTweetFromRoutes(
+                entryRoutes, tweetId: tweetId, authorId: resolvedAuthorID,
+                appUserID: appUserID, authorHostID: authorHostID
+            )
+        }
+        if result == nil {
+            result = await fetchTweetFromProviders(
+                tweetId: tweetId, authorId: resolvedAuthorID, appUserID: appUserID,
+                authorHostID: authorHostID, excluding: []
+            )
+        }
+        guard let result, let resolvedAuthorId = result.tweetData["authorId"] as? String else { return nil }
+        let tweet = try await mergeTweetFromDict(result.tweetData, attachAuthorMid: resolvedAuthorId, from: result.client)
+        await MainActor.run { TweetCacheManager.shared.saveTweet(tweet, userId: resolvedAuthorId) }
+        return tweet
+    }
+
     /// Refresh tweet by syncing from author's host and retrieving the latest data.
     /// 
     /// This function not only retrieves the tweet but also updates the current provider's data to match
@@ -2317,7 +2359,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     /// tweet do we discover the tweet's own, typically smaller provider set.
     private func fetchTweetFromProviders(
         tweetId: String,
-        authorId: String,
+        authorId: String?,
         appUserID: String,
         authorHostID: String?,
         excluding excludedRoutes: Set<String>
@@ -2335,6 +2377,15 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             DiagnosticLog.error("tweet-read", "tweet provider discovery found no provider besides the author route mid=\(tweetId)")
         }
 
+        return await fetchTweetFromRoutes(candidates, tweetId: tweetId, authorId: authorId,
+                                          appUserID: appUserID, authorHostID: authorHostID)
+    }
+
+    /// Shared read race for an editor's entry routes and detail provider discovery.
+    private func fetchTweetFromRoutes(
+        _ candidates: [String], tweetId: String, authorId: String?,
+        appUserID: String, authorHostID: String?
+    ) async -> TweetRouteRaceResult? {
         let batchSize = 3
         for batchStart in stride(from: 0, to: candidates.count, by: batchSize) {
             let batchEnd = min(batchStart + batchSize, candidates.count)
@@ -2373,7 +2424,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                             let response = try Self.unwrapV2Response(rawResponse)
                             guard let tweetData = response as? [String: Any],
                                   tweetData["mid"] as? String == tweetId,
-                                  tweetData["authorId"] as? String == authorId else {
+                                  let returnedAuthorId = tweetData["authorId"] as? String,
+                                  authorId == nil || returnedAuthorId == authorId else {
                                 return nil
                             }
                             return TweetRouteRaceResult(tweetData: tweetData, client: responseClient)
@@ -5323,7 +5375,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     }
 
     /// An omitted attachment list leaves the server's existing references in place.
-    func updateTweet(tweetId: String, content: String, tweetAuthorId: String, attachments: [MediaRecord]?) async throws {
+    func updateTweet(tweetId: String, content: String, tweetAuthorId: String, attachments: [MediaRecord]?,
+                     embedEdit: TweetEmbedEdit? = nil) async throws {
         let (requestUser, isAdmin, appUserMid) = await MainActor.run {
             (self.appUser, Gadget.isResearchAdminUser(self.appUser), self.appUser.mid)
         }
@@ -5345,6 +5398,10 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let data = try JSONSerialization.data(withJSONObject: attachments.map(\.uploadPayload))
             params["attachments"] = String(decoding: data, as: UTF8.self)
         }
+        if let embedEdit {
+            params["originalTweetId"] = embedEdit.tweetId
+            params["originalAuthorId"] = embedEdit.authorId
+        }
         if delegated {
             params["action"] = "update"
             params["userid"] = appUserMid
@@ -5354,6 +5411,24 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         _ = try await requestUser.resolveWritableUrl()
         guard let client = await requestUser.writableClient(timeout: 240) else {
             throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Writable client not available", comment: "Writable client error")])
+        }
+
+        if embedEdit != nil {
+            // Older nodes ignore unknown edit fields; require support on both ends
+            // before sending a delegated mutation, as TweetWeb does.
+            guard try await storageCapabilities(using: client, params: params).tweetEmbedEditing else {
+                throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("This server does not support editing embedded tweets yet.", comment: "Embed editing error")])
+            }
+            if delegated {
+                guard let author = try await fetchUser(tweetAuthorId) else {
+                    throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "Cannot fetch tweet author"])
+                }
+                _ = try await author.resolveWritableUrl()
+                guard let authorClient = await author.writableClient(timeout: Self.routeProbeTimeout),
+                      try await storageCapabilities(using: authorClient, params: params).tweetEmbedEditing else {
+                    throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("This server does not support editing embedded tweets yet.", comment: "Embed editing error")])
+                }
+            }
         }
 
         let rawResponse = await invokeRunMApp(using: client, entry: entry, params: params)
@@ -9464,6 +9539,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
 private struct BackendStorageCapabilities {
     let formats: Set<String>
     let independentSavedTweetWrites: Bool
+    let tweetEmbedEditing: Bool
     let checkedAt: Date
 }
 
@@ -9519,6 +9595,7 @@ extension HproseInstance {
         let result = BackendStorageCapabilities(
             formats: formats,
             independentSavedTweetWrites: reply["independentSavedTweetWrites"] as? Bool == true,
+            tweetEmbedEditing: reply["tweetEmbedEditing"] as? Bool == true,
             checkedAt: Date()
         )
         cacheStorageCapabilities(result, key: key)

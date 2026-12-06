@@ -1790,6 +1790,9 @@ struct TweetDetailView: View {
             forwardedCommentParent = parent
         }
         .task(id: tweet.originalTweetId) {
+            // Replacing/removing an embed must release the previous selection.
+            originalTweet = nil
+            hasLoadedOriginalTweet = false
             // Load original tweet if this is a retweet/quoted tweet
             guard let originalTweetId = tweet.originalTweetId,
                   tweet.originalAuthorId != nil else {
@@ -1799,6 +1802,7 @@ struct TweetDetailView: View {
             // Restore from cache immediately to prevent layout shifts while the
             // detail-view read is still in flight.
             if let cachedTweet = await TweetCacheManager.shared.fetchTweet(mid: originalTweetId) {
+                guard !Task.isCancelled else { return }
                 await MainActor.run {
                     originalTweet = cachedTweet
                     hasLoadedOriginalTweet = true

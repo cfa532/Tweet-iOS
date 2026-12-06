@@ -41,6 +41,8 @@ struct AdminTweetContentEditSheet: View {
     @EnvironmentObject private var hproseInstance: HproseInstance
     @Environment(\.dismiss) private var dismiss
     @State private var text: String
+    @State private var embeddedTweet: TweetRecord?
+    @State private var showEmbedSheet = false
     /// Every attachment in publication order; the user can drag any one to any position.
     @State private var order: [DraftAttachment]
     @State private var draggedAttachment: DraftAttachment?
@@ -60,6 +62,16 @@ struct AdminTweetContentEditSheet: View {
         self.tweet = tweet
         _text = State(initialValue: tweet.content ?? "")
         _order = State(initialValue: (tweet.attachments ?? []).map(DraftAttachment.retained))
+        if let id = tweet.originalTweetId, let authorId = tweet.originalAuthorId {
+            _embeddedTweet = State(initialValue: Tweet.getInstance(for: id).map(TweetRecord.init(tweet:))
+                ?? TweetRecord(mid: id, authorId: authorId))
+        }
+    }
+
+    private var embedEdit: TweetEmbedEdit? {
+        let reference = TweetEmbedEdit(tweetId: embeddedTweet?.mid ?? "", authorId: embeddedTweet?.authorId ?? "")
+        let original = TweetEmbedEdit(tweetId: tweet.originalTweetId ?? "", authorId: tweet.originalAuthorId ?? "")
+        return reference == original ? nil : reference
     }
 
     private var retainedAttachments: [MimeiFileType] {
@@ -84,6 +96,7 @@ struct AdminTweetContentEditSheet: View {
             || retainedAttachments != (tweet.attachments ?? [])
             || hasNewMedia
             || !selectedDocuments.isEmpty
+            || embedEdit != nil
     }
 
     private var mediaBaseUrl: URL {
@@ -93,8 +106,11 @@ struct AdminTweetContentEditSheet: View {
     var body: some View {
         NavigationStack {
             editorContent
-                .navigationTitle("Edit (admin)")
+                #if targetEnvironment(macCatalyst)
+                .toolbar(.hidden, for: .navigationBar)
+                #else
                 .navigationBarTitleDisplayMode(.inline)
+                #endif
                 .appSheetControls(
                     leading: cancelButton,
                     title: Text("Edit (admin)").font(.headline),
@@ -109,7 +125,7 @@ struct AdminTweetContentEditSheet: View {
                     }
                 }
         }
-        .interactiveDismissDisabled(saving || hasUnsavedChanges)
+        .interactiveDismissDisabled(saving || hasUnsavedChanges || showEmbedSheet)
         .alert("Unsaved Changes", isPresented: $showCancelConfirmation) {
             Button("Discard Changes", role: .destructive, action: discardChanges)
             Button("Keep Editing", role: .cancel) { }
@@ -143,6 +159,25 @@ struct AdminTweetContentEditSheet: View {
                 if let videoURL { selectedVideos.append(videoURL) }
             }
         }
+        .overlay {
+            if showEmbedSheet {
+                // Keep this small picker inside the editor. A nested Catalyst
+                // sheet creates another native scene before its fields can appear.
+                ZStack {
+                    Color.black.opacity(0.25).ignoresSafeArea()
+                    EmbeddedTweetPicker(embeddedTweet: embeddedTweet, editedTweetId: tweet.mid,
+                                        onCancel: { showEmbedSheet = false }) { selected in
+                        embeddedTweet = selected
+                        showEmbedSheet = false
+                    }
+                    .padding(20)
+                    .frame(maxWidth: 400)
+                    .background(Color.themeBackground, in: RoundedRectangle(cornerRadius: 12))
+                    .padding(24)
+                    .accessibilityAddTraits(.isModal)
+                }
+            }
+        }
     }
 
     private var editorContent: some View {
@@ -153,10 +188,11 @@ struct AdminTweetContentEditSheet: View {
                     .padding()
                     .focused($isEditorFocused)
                 attachmentPreviews
+                embeddedTweetPreview
                 attachmentToolbar
             }
         }
-        .disabled(saving)
+        .disabled(saving || showEmbedSheet)
         .scrollDismissesKeyboard(.interactively)
         // While typing, let the TextEditor scroll long text instead of the outer ScrollView.
         .scrollDisabled(isEditorFocused)
@@ -170,12 +206,12 @@ struct AdminTweetContentEditSheet: View {
                 dismiss()
             }
         }
-        .disabled(saving)
+        .disabled(saving || showEmbedSheet)
     }
 
     private var saveButton: some View {
         Button("Save", action: save)
-            .disabled(saving)
+            .disabled(saving || showEmbedSheet)
     }
 
     private var attachmentPreviews: some View {
@@ -255,6 +291,15 @@ struct AdminTweetContentEditSheet: View {
                 icon: "doc.fill",
                 color: .blue
             )
+            Button {
+                isEditorFocused = false
+                showEmbedSheet = true
+            } label: {
+                EmbedTweetIcon()
+                    .foregroundStyle(.blue)
+            }
+            .accessibilityLabel("Embed Tweet")
+            .disabled(tweet.quotedCommentAuthorId != nil)
             Spacer()
         }
         .padding(.horizontal)
@@ -266,6 +311,44 @@ struct AdminTweetContentEditSheet: View {
                 .foregroundColor(Color.themeBorder),
             alignment: .top
         )
+    }
+
+    @ViewBuilder
+    private var embeddedTweetPreview: some View {
+        if let embeddedTweet {
+            HStack(alignment: .top, spacing: 12) {
+                Button {
+                    isEditorFocused = false
+                    showEmbedSheet = true
+                } label: {
+                    VStack(alignment: .leading, spacing: 4) {
+                        EmbeddedTweetAuthorName(user: User.getInstance(mid: embeddedTweet.authorId))
+                        Text([embeddedTweet.title, embeddedTweet.content].compactMap { $0 }
+                            .first { !$0.isEmpty } ?? embeddedTweet.mid)
+                            .lineLimit(4)
+                            .multilineTextAlignment(.leading)
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .accessibilityLabel("Edit Embedded Tweet")
+                .disabled(tweet.quotedCommentAuthorId != nil)
+                Button { self.embeddedTweet = nil } label: {
+                    Image(systemName: "xmark.circle.fill")
+                }
+                .accessibilityLabel("Remove Embedded Tweet")
+                .disabled(tweet.quotedCommentAuthorId != nil)
+            }
+            .padding()
+            .background(Color(uiColor: XTheme.quotedTweetSurface), in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal)
+            .padding(.bottom, 8)
+            if tweet.quotedCommentAuthorId != nil {
+                Text("The embedded tweet of a forwarded comment cannot be changed.")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal)
+            }
+        }
     }
 
     private func save() {
@@ -306,7 +389,7 @@ struct AdminTweetContentEditSheet: View {
                     try await discardPendingAttachmentEdit()
                     let attachmentsChanged = retainedAttachments != (tweet.attachments ?? [])
                     let attachments = attachmentsChanged ? retainedAttachments.map(MediaRecord.init(media:)) : nil
-                    try await uploads.saveTweetEdit(record, attachments: attachments)
+                    try await uploads.saveTweetEdit(record, attachments: attachments, embedEdit: embedEdit)
                 } else {
                     // Reuse the draft checkpoint on an explicit retry from this editor.
                     let id = pendingAttachmentEditID ?? UUID()
@@ -316,7 +399,8 @@ struct AdminTweetContentEditSheet: View {
                         retainedAttachments: retainedAttachments.map(MediaRecord.init(media:)),
                         itemData: itemData,
                         attachmentOrder: attachmentOrder,
-                        id: id
+                        id: id,
+                        embedEdit: embedEdit
                     )
                     pendingAttachmentEditID = nil
                 }
@@ -343,6 +427,133 @@ struct AdminTweetContentEditSheet: View {
             } catch {
                 errorMessage = ErrorMessageHelper.userFriendlyMessage(from: error)
                 showErrorAlert = true
+            }
+        }
+    }
+}
+
+/// Observe the shared author so ID-only selections update when the profile loads.
+private struct EmbeddedTweetAuthorName: View {
+    @ObservedObject var user: User
+    @EnvironmentObject private var hproseInstance: HproseInstance
+
+    var body: some View {
+        Text([user.name, user.username].compactMap { $0 }.first { !$0.isEmpty } ?? user.mid)
+            .font(.caption.weight(.semibold))
+            .foregroundStyle(.primary)
+            .task(id: user.mid) {
+                guard [user.name, user.username].allSatisfy({ $0?.isEmpty != false }) else { return }
+                _ = try? await hproseInstance.fetchUser(user.mid)
+            }
+    }
+}
+
+/// The same card-and-plus artwork used by TweetWeb's embed toolbar button.
+private struct EmbedTweetIcon: View {
+    var body: some View {
+        Path { path in
+            path.addRoundedRect(in: CGRect(x: 3, y: 4, width: 18, height: 16), cornerSize: CGSize(width: 2, height: 2))
+            path.move(to: CGPoint(x: 3, y: 9))
+            path.addLine(to: CGPoint(x: 21, y: 9))
+        }
+        .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round, lineJoin: .round))
+        .frame(width: 24, height: 24)
+        .scaleEffect(21.0 / 24.0)
+        .frame(width: 21, height: 20)
+        .overlay(alignment: .bottomTrailing) {
+            Path { path in
+                path.move(to: CGPoint(x: 6, y: 2))
+                path.addLine(to: CGPoint(x: 6, y: 10))
+                path.move(to: CGPoint(x: 2, y: 6))
+                path.addLine(to: CGPoint(x: 10, y: 6))
+            }
+            .stroke(style: StrokeStyle(lineWidth: 1.8, lineCap: .round))
+            .frame(width: 12, height: 12)
+            .background(Color.themeBackground, in: RoundedRectangle(cornerRadius: 3))
+            .offset(x: 4, y: 1)
+        }
+    }
+}
+
+/// Shared by the iOS and Catalyst corner-menu editor. Resolve the IDs before
+/// changing the draft, so a failed lookup leaves its existing embed intact.
+private struct EmbeddedTweetPicker: View {
+    @EnvironmentObject private var hproseInstance: HproseInstance
+    @State private var tweetId: String
+    @State private var authorId: String
+    @State private var loading = false
+    @State private var errorMessage: String?
+    let editedTweetId: String
+    let onCancel: () -> Void
+    let onSelect: (TweetRecord) -> Void
+
+    init(embeddedTweet: TweetRecord?, editedTweetId: String, onCancel: @escaping () -> Void,
+         onSelect: @escaping (TweetRecord) -> Void) {
+        _tweetId = State(initialValue: embeddedTweet?.mid ?? "")
+        _authorId = State(initialValue: embeddedTweet?.authorId ?? "")
+        self.editedTweetId = editedTweetId
+        self.onCancel = onCancel
+        self.onSelect = onSelect
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            VStack(spacing: 12) {
+                TextField("Tweet ID", text: $tweetId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+                TextField("User ID (optional)", text: $authorId)
+                    .textInputAutocapitalization(.never)
+                    .autocorrectionDisabled()
+            }
+            .textFieldStyle(.roundedBorder)
+            .disabled(loading)
+            if let errorMessage {
+                Text(errorMessage).foregroundStyle(.red)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            HStack {
+                Button("Cancel", action: onCancel)
+                    .buttonStyle(.bordered)
+                    .disabled(loading)
+                Spacer()
+                if loading { ProgressView() }
+                Button("Add Embed", action: selectTweet)
+                    .buttonStyle(.borderedProminent)
+                    .disabled(loading || tweetId.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+        }
+    }
+
+    private func selectTweet() {
+        let id = tweetId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let userId = authorId.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validCharacters = CharacterSet(charactersIn: "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_-")
+        guard !id.isEmpty, id.unicodeScalars.allSatisfy(validCharacters.contains),
+              userId.unicodeScalars.allSatisfy(validCharacters.contains) else {
+            errorMessage = NSLocalizedString("Enter a valid tweet ID and user ID.", comment: "Embed validation")
+            return
+        }
+        guard id != editedTweetId else {
+            errorMessage = NSLocalizedString("A tweet cannot embed itself.", comment: "Embed validation")
+            return
+        }
+        errorMessage = nil
+        loading = true
+        Task { @MainActor in
+            defer { loading = false }
+            do {
+                guard let selected = try await hproseInstance.tweetForEmbedding(tweetId: id, authorId: userId.isEmpty ? nil : userId) else {
+                    errorMessage = NSLocalizedString("Original tweet not found", comment: "Embed lookup error")
+                    return
+                }
+                guard userId.isEmpty || selected.authorId == userId else {
+                    errorMessage = NSLocalizedString("The tweet does not belong to this user.", comment: "Embed validation")
+                    return
+                }
+                onSelect(TweetRecord(tweet: selected))
+            } catch {
+                errorMessage = ErrorMessageHelper.userFriendlyMessage(from: error)
             }
         }
     }

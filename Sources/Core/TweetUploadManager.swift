@@ -10,6 +10,12 @@ import Foundation
 import AVFoundation
 import UIKit
 
+/// Nil at the call site preserves the embed; two empty IDs explicitly remove it.
+struct TweetEmbedEdit: Codable, Sendable, Equatable {
+    let tweetId: String
+    let authorId: String
+}
+
 // MARK: - Video Conversion Status
 struct VideoConversionStatus {
     let status: String
@@ -114,21 +120,27 @@ final class TweetUploadManager {
     /// attachment by its mid, a new one by its item identifier.
     func submitTweetEdit(_ record: TweetRecord, retainedAttachments: [MediaRecord],
                          itemData: [PendingTweetUpload.ItemData], attachmentOrder: [String],
-                         id: UUID) async throws {
+                         id: UUID, embedEdit: TweetEmbedEdit? = nil) async throws {
         var pending = PendingTweetUpload(record: record, itemData: itemData, id: id)
         pending.retainedAttachments = retainedAttachments
         pending.attachmentOrder = attachmentOrder
+        pending.embedEdit = embedEdit
         try await UploadProgressManager.shared.enqueueUploadAndWait(pending: pending)
     }
 
-    func saveTweetEdit(_ record: TweetRecord, attachments: [MediaRecord]?) async throws {
+    func saveTweetEdit(_ record: TweetRecord, attachments: [MediaRecord]?, embedEdit: TweetEmbedEdit? = nil) async throws {
         guard let hproseInstance else { throw uploadError("System error") }
         try await hproseInstance.updateTweet(tweetId: record.mid, content: record.content ?? "",
-                                            tweetAuthorId: record.authorId, attachments: attachments)
+                                            tweetAuthorId: record.authorId, attachments: attachments, embedEdit: embedEdit)
         let tweet = Tweet.getInstance(for: record.mid) ?? record.makeTweet()
         tweet.applyRenderAffectingUpdate {
             tweet.content = record.content
             if let attachments { tweet.attachments = attachments.map { $0.makeMedia() } }
+            if let embedEdit {
+                tweet.originalTweetId = embedEdit.tweetId.isEmpty ? nil : embedEdit.tweetId
+                tweet.originalAuthorId = embedEdit.authorId.isEmpty ? nil : embedEdit.authorId
+                if embedEdit.tweetId.isEmpty { tweet.parentTweetId = nil }
+            }
         }
         TweetCacheManager.shared.saveTweet(tweet, userId: tweet.authorId)
     }
@@ -287,7 +299,7 @@ final class TweetUploadManager {
         defer { heartbeat.cancel() }
 
         if pending.retainedAttachments != nil {
-            try await saveTweetEdit(pending.record, attachments: attachments)
+            try await saveTweetEdit(pending.record, attachments: attachments, embedEdit: pending.embedEdit)
         } else if let recipient = pending.recipientId {
             let message = ChatMessage(id: pending.record.mid, authorId: pending.record.authorId,
                 receiptId: recipient, chatSessionId: pending.chatSessionId ?? "",
@@ -576,6 +588,8 @@ extension TweetUploadManager {
         /// An edit's publication order: retained attachments by mid, new media by
         /// `ItemData.identifier`.
         var attachmentOrder: [String]?
+        /// Optional so drafts saved before embed editing still decode unchanged.
+        var embedEdit: TweetEmbedEdit?
 
         @MainActor var tweet: Tweet { record.makeTweet() }
         var type: String {
