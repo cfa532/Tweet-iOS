@@ -748,6 +748,13 @@ struct MediaBrowserView: View {
             )
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .clipped()
+            #if targetEnvironment(macCatalyst)
+            .modifier(VideoDownloadOnLongPress(
+                url: url,
+                fileName: attachment.fileName,
+                mediaType: attachment.type
+            ))
+            #endif
         }
         
         private func audioView(for attachment: MimeiFileType, url: URL, index: Int) -> some View {
@@ -959,10 +966,10 @@ struct MediaBrowserView: View {
 }
 
 #if targetEnvironment(macCatalyst)
-// Share the original-file save between inline detail images and the fullscreen browser.
-enum OriginalImageDownload {
+// Share byte-for-byte media saving across inline detail views and the fullscreen browser.
+enum OriginalMediaDownload {
     static func save(from originalURL: URL, fileName: String?) async throws {
-        // Download the original MID, not the displayed preview or a re-encoded image.
+        // Download the media MID, not a preview or a re-encoded image.
         try await Task.detached(priority: .userInitiated) {
             let (temporaryURL, response) = try await URLSession.shared.download(from: originalURL)
             defer { try? FileManager.default.removeItem(at: temporaryURL) }
@@ -997,6 +1004,44 @@ enum OriginalImageDownload {
             }
             try FileManager.default.moveItem(at: temporaryURL, to: destination)
         }.value
+    }
+}
+
+struct VideoDownloadOnLongPress: ViewModifier {
+    let url: URL
+    let fileName: String?
+    let mediaType: MediaType
+    @State private var result: (message: String, isError: Bool)?
+
+    func body(content: Content) -> some View {
+        // HLS is a playlist package, so only regular video files use this action.
+        if mediaType == .video {
+            content
+                .onLongPressGesture {
+                    Task { @MainActor in
+                        do {
+                            try await OriginalMediaDownload.save(from: url, fileName: fileName)
+                            result = (NSLocalizedString("Video saved to Downloads", comment: "Mac video save success"), false)
+                        } catch {
+                            result = (NSLocalizedString("Failed to save video", comment: "Video save error"), true)
+                        }
+                    }
+                }
+                .overlay(alignment: .top) {
+                    if let result {
+                        ToastView(message: result.message, type: result.isError ? .error : .success)
+                            .padding(16)
+                            .allowsHitTesting(false)
+                    }
+                }
+                .task(id: result?.message) {
+                    guard result != nil else { return }
+                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                    result = nil
+                }
+        } else {
+            content
+        }
     }
 }
 #endif
@@ -1039,7 +1084,7 @@ struct ImageViewWithPlaceholder: View {
         let fileName = originalFileName
         Task { @MainActor in
             do {
-                try await OriginalImageDownload.save(from: originalURL, fileName: fileName)
+                try await OriginalMediaDownload.save(from: originalURL, fileName: fileName)
                 showDownloadToast(message: NSLocalizedString("Image saved to Downloads", comment: "Mac image save success"))
             } catch {
                 showDownloadToast(message: NSLocalizedString("Failed to save image", comment: "Image save error"))

@@ -865,4 +865,5 @@
 "Couldn't delete the chat. Please try again." = "チャットを削除できませんでした。もう一度お試しください。";
 "Couldn't load older messages. Pull down to try again." = "以前のメッセージを読み込めませんでした。下に引いて再試行してください。";
 "Video saved to Photos" = "動画がフォトに保存されました";
+"Video saved to Downloads" = "動画がダウンロードフォルダに保存されました";
 "Failed to save video" = "動画の保存に失敗しました";

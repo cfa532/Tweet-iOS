@@ -564,6 +564,13 @@ struct DetailMediaCell: View {
                         shouldLoad: shouldLoadVideo,
                         shouldMountNativePlaybackSurface: true
                     )
+                    #if targetEnvironment(macCatalyst)
+                    .modifier(VideoDownloadOnLongPress(
+                        url: url,
+                        fileName: attachment.fileName,
+                        mediaType: attachment.type
+                    ))
+                    #endif
                 case .audio:
                     // Show audio player with SimpleAudioPlayer
                     SimpleAudioPlayer(url: url, autoPlay: false)
@@ -621,7 +628,7 @@ struct DetailMediaCell: View {
                         let fileName = attachment.fileName
                         Task { @MainActor in
                             do {
-                                try await OriginalImageDownload.save(from: url, fileName: fileName)
+                                try await OriginalMediaDownload.save(from: url, fileName: fileName)
                                 onShowToast?(NSLocalizedString("Image saved to Downloads", comment: "Mac image save success"), false)
                             } catch {
                                 onShowToast?(NSLocalizedString("Failed to save image", comment: "Image save error"), true)
@@ -1946,6 +1953,13 @@ struct TweetDetailView: View {
                                                     shouldLoad: attachment.mid == firstMainTweetVideoToAutoplay?.mid,
                                                     shouldMountNativePlaybackSurface: shouldMountNativePlaybackSurface
                                                 )
+                                                #if targetEnvironment(macCatalyst)
+                                                .modifier(VideoDownloadOnLongPress(
+                                                    url: url,
+                                                    fileName: attachment.fileName,
+                                                    mediaType: attachment.type
+                                                ))
+                                                #endif
                                                 .background(
                                                     DetailAttachmentVideoMarker(
                                                         attachmentIndex: origIdx,
