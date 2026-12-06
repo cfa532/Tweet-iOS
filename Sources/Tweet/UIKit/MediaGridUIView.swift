@@ -537,18 +537,41 @@ class MediaGridUIView: UIView {
     /// double up on that flow.
     func markImageCellsVisibleIfNeeded() {
         guard isGridVisible else { return }
-        // Video cells are normally left invisible here — this SwiftUI wrapper has no
-        // scroll tracker, so video loading/autoplay is meant to stay driven by the
-        // feed's VideoPlaybackCoordinator (see comment on `isEmbedded` at the call
-        // site). But an embedded/quoted tweet rendered inside TweetDetailView never
-        // gets registered with that coordinator (it's feed-only), so without this its
-        // video would never load at all. Match the existing embeddedDetail precedent
-        // (SimpleVideoPlayer/NavigationStateManager.isDetailViewActive) and let it
-        // load + autoplay independently while a detail view is on screen.
-        let autoplayEmbeddedVideoInDetail = isEmbedded && NavigationStateManager.shared.isDetailViewActive
-        for cellView in cellViews where !cellView.isVideoAttachment || autoplayEmbeddedVideoInDetail {
+        for cellView in cellViews where !cellView.isVideoAttachment {
             cellView.setVisible(true)
         }
+    }
+
+    /// Embedded media lives in the detail table header. Use the table's viewport
+    /// and coordinator, just like the main attachments and comment videos.
+    func reportEmbeddedVideoVisibility(
+        to coordinator: CommentsVideoPlaybackCoordinator,
+        outerTweetId: String,
+        visibleRect: CGRect,
+        coordinateSpace: UIView
+    ) -> String? {
+        guard isEmbedded, let parentTweet else { return nil }
+        _ = mediaVisibilityIdentifiers(visibleRect: visibleRect, coordinateSpace: coordinateSpace)
+        // Replace this grid's sample as a group, including attachments removed by an edit.
+        coordinator.reportVideoNotVisible(commentId: parentTweet.mid)
+        let displayCount = min(cellViews.count, attachments.count, 4)
+        var hasVideo = false
+        for index in 0..<displayCount where cellViews[index].isVideoAttachment {
+            hasVideo = true
+            let cellView = cellViews[index]
+            let frame = cellView.convert(cellView.bounds, to: coordinateSpace)
+            let visibleHeight = max(0, frame.intersection(visibleRect).height)
+            let ratio = isGridVisible && frame.height > 0 ? visibleHeight / frame.height : 0
+            coordinator.reportVideoVisible(
+                commentId: parentTweet.mid,
+                outerTweetId: outerTweetId,
+                videoMid: attachments[index].mid,
+                attachmentIndex: originalAttachmentIndex(index),
+                visibilityRatio: ratio,
+                yPosition: frame.minY
+            )
+        }
+        return hasVideo ? parentTweet.mid : nil
     }
 
     private func handleBecameInvisible() {

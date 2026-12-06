@@ -334,6 +334,7 @@ struct CommentDetailView: View {
     private func registerCommentVideoAttachments() {
         DetailVideoManager.shared.setMainTweetAttachments(
             comment.attachments ?? [],
+            tweetId: comment.mid,
             baseUrl: comment.mediaBaseURL
         )
     }

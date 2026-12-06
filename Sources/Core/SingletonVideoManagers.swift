@@ -2941,7 +2941,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
         // the feed with the current global mute preference already applied.
         currentPlayer?.isMuted = MuteState.shared.isMuted
         currentPlayer?.volume = 1
-        mainTweetAttachmentMids.removeAll()
+        mainTweetAttachmentVideoIds.removeAll()
         mainTweetAttachments.removeAll()
         mainTweetBaseUrl = nil
 
@@ -2965,12 +2965,13 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
             queue: .main
         ) { [weak self] notification in
             guard let videoMid = notification.userInfo?["videoMid"] as? String,
+                  let videoId = notification.userInfo?["videoId"] as? String,
                   let source = notification.userInfo?["source"] as? String else { return }
 
             Task { @MainActor [weak self] in
                 guard let self,
                       source == "commentsCoordinator",
-                      self.mainTweetAttachmentMids.contains(videoMid) else { return }
+                      self.mainTweetAttachmentVideoIds.contains(videoId) else { return }
                 if self.currentVideoMid == videoMid,
                    let player = self.currentPlayer,
                    let item = player.currentItem {
@@ -2980,7 +2981,12 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                         return
                     }
                     print("📱 [DetailVideoManager] Coordinator resume: \(videoMid)")
-                    self.startDetailPlayback(player: player, item: item, log: "coordinator resume same-video")
+                    if item.status == .readyToPlay {
+                        self.startDetailPlayback(player: player, item: item, log: "coordinator resume same-video")
+                    } else {
+                        // Pause removed startup observation; an explicit resume owns it again.
+                        self.startDetailPlayback(playerItem: item, mid: videoMid)
+                    }
                     return
                 }
                 if let baseUrl = self.mainTweetBaseUrl,
@@ -2997,11 +3003,12 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
             object: nil,
             queue: .main
         ) { [weak self] notification in
-            guard let videoMid = notification.userInfo?["videoMid"] as? String else { return }
+            guard let videoMid = notification.userInfo?["videoMid"] as? String,
+                  let videoId = notification.userInfo?["videoId"] as? String else { return }
 
             Task { @MainActor [weak self] in
                 guard let self,
-                      self.mainTweetAttachmentMids.contains(videoMid),
+                      self.mainTweetAttachmentVideoIds.contains(videoId),
                       self.currentVideoMid == videoMid else { return }
                 print("📱 [DetailVideoManager] Coordinator pause: \(videoMid)")
                 self.pause()
@@ -3205,9 +3212,8 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
     private var hasCachedMediaContent = false
 
     // MARK: - Attachment Video Tracking (coordinator-driven autoplay)
-    /// Mids of the main tweet's video attachments — coordinator play/pause notifications are
-    /// filtered to only these mids so comment video notifications are ignored.
-    private var mainTweetAttachmentMids: Set<String> = []
+    /// Match the rendered attachment instance: an embedded tweet can reuse the same video MID.
+    private var mainTweetAttachmentVideoIds: Set<String> = []
     private var mainTweetAttachments: [MimeiFileType] = []
     private var mainTweetBaseUrl: URL? = nil
     private var coordinatorPlayObserver: NSObjectProtocol?
@@ -3216,15 +3222,23 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
     /// Register the main tweet's video attachments so coordinator notifications can drive playback.
     /// Call this before activateForDetail() or immediately after.
     @MainActor
-    func setMainTweetAttachments(_ attachments: [MimeiFileType], baseUrl: URL?) {
+    func setMainTweetAttachments(_ attachments: [MimeiFileType], tweetId: String, baseUrl: URL?) {
         mainTweetAttachments = attachments
         mainTweetBaseUrl = baseUrl
-        mainTweetAttachmentMids = Set(
+        mainTweetAttachmentVideoIds = Set(
             attachments
-                .filter { $0.type == .video || $0.type == .hls_video }
-                .map { $0.mid }
+                .enumerated()
+                .filter { $0.element.type == .video || $0.element.type == .hls_video }
+                .map { index, attachment in
+                    CommentVideoInfo(
+                        outerTweetId: tweetId,
+                        commentId: "att\(index)",
+                        videoMid: attachment.mid,
+                        attachmentIndex: index
+                    ).identifier
+                }
         )
-        print("📱 [DetailVideoManager] Registered \(mainTweetAttachmentMids.count) attachment video mid(s)")
+        print("📱 [DetailVideoManager] Registered \(mainTweetAttachmentVideoIds.count) attachment video instance(s)")
     }
 
     private var loadGeneration: Int = 0
@@ -3390,9 +3404,11 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                 // Rewind if at end, then play
                 if item.duration.isValid && item.duration.seconds > 0,
                    (item.duration.seconds - item.currentTime().seconds) < PersistentVideoStateManager.restartFromBeginningThreshold {
+                    let generation = loadGeneration
                     currentPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] _ in
                         Task { @MainActor [weak self, weak player] in
-                            self?.startDetailPlayback(player: player, item: item, log: "same-video rewind")
+                            guard let self, self.loadGeneration == generation else { return }
+                            self.startDetailPlayback(player: player, item: item, log: "same-video rewind")
                         }
                     }
                 } else {
@@ -3400,6 +3416,9 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                 }
             } else {
                 isPlaying = true // intent — KVO will play when ready
+                if itemStatusObserver == nil, let item = currentPlayer?.currentItem {
+                    startDetailPlayback(playerItem: item, mid: mid)
+                }
             }
             return
         }
@@ -3599,12 +3618,25 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
 
     /// Pause the current video (e.g. when swiping away)
     func pause() {
+        // Revoke pending startup as well as pausing an already attached player.
+        // Queued load/readiness/seek completions belong to the previous generation.
+        loadGeneration += 1
+        detailLoadTask?.cancel()
+        detailLoadTask = nil
+        itemStatusObserver?.invalidate()
+        itemStatusObserver = nil
+        detailStartupRecoveryTask?.cancel()
+        detailStartupRecoveryTask = nil
+        detailStartupRecoveryItem = nil
+        currentPlayer?.currentItem?.cancelPendingSeeks()
+        isSeekingToStartupPosition = false
         currentPlayer?.pause()
         isPlaying = false
         isPlaybackRendering = false
     }
 
     private func startDetailPlayback(playerItem: AVPlayerItem, mid: String) {
+        let generation = loadGeneration
         print("📱 [DetailVideoManager] startDetailPlayback item observer \(shortMID(mid)): \(detailDiagnostic(currentPlayer, item: playerItem))")
         isPlaying = true
         updateDetailBufferedData(for: playerItem)
@@ -3629,7 +3661,8 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                 print("📱 [DetailVideoManager] itemStatus \(self.shortMID(mid)): \(self.detailDiagnostic(self.currentPlayer, item: item))")
                 // Readiness can already be published by the feed handoff or rendering
                 // observers. Only consuming this status observer completes startup.
-                guard self.itemStatusObserver != nil,
+                guard self.loadGeneration == generation,
+                      self.itemStatusObserver != nil,
                       self.currentPlayer?.currentItem === item,
                       self.currentVideoMid == mid else { return }
                 if item.status == .readyToPlay {
@@ -3698,6 +3731,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
 
     @discardableResult
     private func seekPendingFeedResumeIfNeeded(playerItem: AVPlayerItem, mid: String, log: String) -> Bool {
+        let generation = loadGeneration
         guard !isUsingBorrowedFeedPlayer else {
             pendingFeedResumeTime = nil
             activeFeedHandoffTime = nil
@@ -3728,6 +3762,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
             currentPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                 Task { @MainActor [weak self] in
                     guard let self,
+                          self.loadGeneration == generation,
                           self.currentPlayer === player,
                           player?.currentItem === playerItem,
                           self.currentVideoMid == mid else { return }
@@ -3760,6 +3795,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
         currentPlayer?.seek(to: adjustedFeedResumeTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
             Task { @MainActor [weak self] in
                 guard let self,
+                      self.loadGeneration == generation,
                       self.currentPlayer === player,
                       player?.currentItem === playerItem,
                       self.currentVideoMid == mid else { return }
@@ -3879,6 +3915,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
     }
 
     private func seekAndPlay(playerItem: AVPlayerItem, mid: String) {
+        let generation = loadGeneration
         print("📱 [DetailVideoManager] seekAndPlay \(shortMID(mid)): \(detailDiagnostic(currentPlayer, item: playerItem))")
         let duration = playerItem.duration
 
@@ -3895,8 +3932,9 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                     print("📱 [DetailVideoManager] Seek borrowed feed player at end \(shortMID(mid)): remaining=\(String(format: "%.2f", remaining))")
                     currentPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                         Task { @MainActor [weak self] in
-                            self?.isSeekingToStartupPosition = false
-                            self?.startDetailPlayback(player: player, item: playerItem, log: "borrowed feed player at end")
+                            guard let self, self.loadGeneration == generation else { return }
+                            self.isSeekingToStartupPosition = false
+                            self.startDetailPlayback(player: player, item: playerItem, log: "borrowed feed player at end")
                             print("▶️ [DetailVideoManager] Playing borrowed feed player from beginning")
                         }
                     }
@@ -3921,8 +3959,9 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                     print("📱 [DetailVideoManager] Seek saved position at end \(shortMID(mid)): saved=\(String(format: "%.2f", savedSec))")
                     currentPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                         Task { @MainActor [weak self] in
-                            self?.isSeekingToStartupPosition = false
-                            self?.startDetailPlayback(player: player, item: playerItem, log: "saved position at end")
+                            guard let self, self.loadGeneration == generation else { return }
+                            self.isSeekingToStartupPosition = false
+                            self.startDetailPlayback(player: player, item: playerItem, log: "saved position at end")
                             print("▶️ [DetailVideoManager] Playing from beginning (was at end)")
                         }
                     }
@@ -3942,9 +3981,10 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                     }
                     currentPlayer?.seek(to: adjustedSavedTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
                         Task { @MainActor [weak self] in
-                            self?.isSeekingToStartupPosition = false
+                            guard let self, self.loadGeneration == generation else { return }
+                            self.isSeekingToStartupPosition = false
                             guard finished else { return }
-                            self?.startDetailPlayback(player: player, item: playerItem, log: "saved position")
+                            self.startDetailPlayback(player: player, item: playerItem, log: "saved position")
                             print("▶️ [DetailVideoManager] Playing from saved position \(adjustedSavedSec)s")
                         }
                     }
@@ -3961,8 +4001,9 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                 print("📱 [DetailVideoManager] Seek rewind \(shortMID(mid)): remaining=\(String(format: "%.2f", remaining))")
                 currentPlayer?.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in
                     Task { @MainActor [weak self] in
-                        self?.isSeekingToStartupPosition = false
-                        self?.startDetailPlayback(player: player, item: playerItem, log: "rewind")
+                        guard let self, self.loadGeneration == generation else { return }
+                        self.isSeekingToStartupPosition = false
+                        self.startDetailPlayback(player: player, item: playerItem, log: "rewind")
                         print("▶️ [DetailVideoManager] Playing from beginning (rewind)")
                     }
                 }
@@ -4283,6 +4324,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
         let recoveryDelay = detailStartupRecoveryDelay
         detailStartupRecoveryTask = Task { @MainActor [weak self, weak item] in
             try? await Task.sleep(nanoseconds: recoveryDelay)
+            guard !Task.isCancelled else { return }
             guard let self,
                   let item,
                   let player = self.currentPlayer,

@@ -43,10 +43,10 @@ class CommentsVideoPlaybackCoordinator: ObservableObject {
     // MARK: - Private State
 
     /// Visible comments with their video info and visibility ratios
-    /// Key: commentId, Value: (videoInfo, visibilityRatio, yPosition)
+    /// Keyed by media instance so multiple embedded attachments can compete independently.
     private var visibleCommentVideos: [String: (info: CommentVideoInfo, ratio: CGFloat, yPosition: CGFloat)] = [:]
 
-    /// Debounce timer for visibility updates
+    /// Coalesces visibility samples without postponing selection during a drag.
     private nonisolated(unsafe) var visibilityDebounceTimer: Timer?
     private let debounceInterval = FeedPlaybackTuning.videoVisibilityThrottleInterval
 
@@ -184,7 +184,13 @@ class CommentsVideoPlaybackCoordinator: ObservableObject {
             attachmentIndex: attachmentIndex
         )
 
-        visibleCommentVideos[commentId] = (info: info, ratio: visibilityRatio, yPosition: yPosition)
+        visibleCommentVideos[info.identifier] = (info: info, ratio: visibilityRatio, yPosition: yPosition)
+
+        // UIKit releases an offscreen embedded player immediately. End its selection
+        // in the same sample so returning before the next selection tick can restart it.
+        if visibilityRatio == 0, currentlyPlayingVideoInfo == info {
+            stopCurrentVideo()
+        }
 
         scheduleVisibilityUpdate()
     }
@@ -193,7 +199,7 @@ class CommentsVideoPlaybackCoordinator: ObservableObject {
     func reportVideoNotVisible(commentId: String) {
         guard isActive else { return }
 
-        visibleCommentVideos.removeValue(forKey: commentId)
+        visibleCommentVideos = visibleCommentVideos.filter { $0.value.info.commentId != commentId }
 
         scheduleVisibilityUpdate()
     }
@@ -234,33 +240,37 @@ class CommentsVideoPlaybackCoordinator: ObservableObject {
             videoMid: videoMid,
             attachmentIndex: attachmentIndex
         )
-        visibleCommentVideos[syntheticId] = (info: info, ratio: visibilityRatio, yPosition: yPosition)
+        visibleCommentVideos[info.identifier] = (info: info, ratio: visibilityRatio, yPosition: yPosition)
         scheduleVisibilityUpdate()
     }
 
     /// Report that a main tweet attachment video is no longer visible
     func reportAttachmentVideoNotVisible(attachmentIndex: Int) {
         guard isActive else { return }
-        visibleCommentVideos.removeValue(forKey: "att\(attachmentIndex)")
+        visibleCommentVideos = visibleCommentVideos.filter { $0.value.info.commentId != "att\(attachmentIndex)" }
         scheduleVisibilityUpdate()
     }
 
     // MARK: - Private Methods
 
     private func scheduleVisibilityUpdate() {
-        visibilityDebounceTimer?.invalidate()
-        visibilityDebounceTimer = Timer.scheduledTimer(withTimeInterval: debounceInterval, repeats: false) { [weak self] _ in
-            Task { @MainActor [weak self] in
+        guard visibilityDebounceTimer == nil else { return }
+        let timer = Timer(timeInterval: debounceInterval, repeats: false) { [weak self] _ in
+            // This timer is installed only on the main run loop, including tracking mode.
+            MainActor.assumeIsolated {
+                self?.visibilityDebounceTimer = nil
                 self?.processVisibilityUpdate()
             }
         }
+        visibilityDebounceTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     private func processVisibilityUpdate() {
         guard isActive else { return }
 
         if let currentInfo = currentlyPlayingVideoInfo,
-           let currentEntry = visibleCommentVideos[currentInfo.commentId],
+           let currentEntry = visibleCommentVideos[currentInfo.identifier],
            currentEntry.info == currentInfo,
            currentEntry.ratio >= continueVisibilityRatio {
             return

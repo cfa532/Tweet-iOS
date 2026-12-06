@@ -430,7 +430,16 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private var player: AVPlayer?
 
     /// Whether the coordinator wants this video to play
-    private var coordinatorWantsToPlay: Bool = false
+    private var coordinatorWantsToPlay: Bool = false {
+        didSet {
+            if coordinatorWantsToPlay != oldValue {
+                playbackCommandGeneration += 1
+            }
+        }
+    }
+
+    /// Invalidates callbacks across play → pause → play, even for the same player.
+    private var playbackCommandGeneration = 0
 
     /// AVPlayerItemVideoOutput for last-frame capture
     private var videoOutput: AVPlayerItemVideoOutput?
@@ -1489,8 +1498,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             forName: .shouldPlayVideo, object: nil, queue: .main
         ) { [weak self] notification in
             guard notification.userInfo?["videoMid"] as? String == mediaID else { return }
+            let videoId = notification.userInfo?["videoId"] as? String
             Task { @MainActor [weak self] in
-                guard let self, self.attachment?.mid == mediaID else { return }
+                guard let self, self.attachment?.mid == mediaID,
+                      !self.isEmbeddedMedia || videoId == self.videoIdentifier else { return }
                 if !self.isVisible { self.setVisible(true) }
                 self.handleCoordinatorPlayCommand()
             }
@@ -1499,8 +1510,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             forName: .shouldPauseVideo, object: nil, queue: .main
         ) { [weak self] notification in
             guard notification.userInfo?["videoMid"] as? String == mediaID else { return }
+            let videoId = notification.userInfo?["videoId"] as? String
             Task { @MainActor [weak self] in
-                guard let self, self.attachment?.mid == mediaID else { return }
+                guard let self, self.attachment?.mid == mediaID,
+                      !self.isEmbeddedMedia || videoId == self.videoIdentifier else { return }
                 self.handleCoordinatorPauseCommand()
             }
         }
@@ -1508,8 +1521,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             forName: .shouldStopVideo, object: nil, queue: .main
         ) { [weak self] notification in
             guard notification.userInfo?["videoMid"] as? String == mediaID else { return }
+            let videoId = notification.userInfo?["videoId"] as? String
             Task { @MainActor [weak self] in
-                guard let self, self.attachment?.mid == mediaID else { return }
+                guard let self, self.attachment?.mid == mediaID,
+                      !self.isEmbeddedMedia || videoId == self.videoIdentifier else { return }
                 self.handleCoordinatorStopCommand()
             }
         }
@@ -3589,6 +3604,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private func handleCoordinatorPauseCommand() {
         guard let mid = attachment?.mid else { return }
         coordinatorWantsToPlay = false
+        let generation = playbackCommandGeneration
 
         if let player, isOwnedByDetail(player, mid: mid) {
             applyFeedMuteState(to: player, mid: mid)
@@ -3609,7 +3625,9 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             UIView.animate(withDuration: 0.2, animations: {
                 player.volume = 0
             }, completion: { [weak self, weak player] _ in
-                guard let self, let player else { return }
+                guard let self, let player,
+                      self.player === player,
+                      self.playbackCommandGeneration == generation else { return }
                 if self.isOwnedByDetail(player, mid: mid) {
                     player.isMuted = false
                     player.volume = 1.0
@@ -3724,6 +3742,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     private func playWithVolumeFadeIn(_ player: AVPlayer) {
         guard let mid = attachment?.mid else { return }
+        let generation = playbackCommandGeneration
 
         if shouldSuppressPositionRestore(for: player, mid: mid) {
             pendingRecoverySeekTime = nil
@@ -3736,10 +3755,11 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
            recoveryTime.seconds > 0.25 {
             pendingRecoverySeekTime = nil
             updateLoadingSpinnerForPlayback(player)
-            player.seek(to: recoveryTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
-                guard let self else { return }
+            player.seek(to: recoveryTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
                 DispatchQueue.main.async {
-                    guard self.attachment?.mid == mid else { return }
+                    guard finished, let self, let player,
+                          self.player === player,
+                          self.playbackCommandGeneration == generation else { return }
                     self.logVerbose("🔄 recovery seek restored \(String(format: "%.1f", recoveryTime.seconds))s")
                     self.startPlaybackWithFade(player)
                 }
@@ -3757,7 +3777,9 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             updateLoadingSpinnerForPlayback(player)
             player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
                 Task { @MainActor in
-                    guard finished, let self, let player, let _ = self.attachment?.mid else { return }
+                    guard finished, let self, let player,
+                          self.player === player,
+                          self.playbackCommandGeneration == generation else { return }
                     self.startPlaybackWithFade(player)
                 }
             }
@@ -4588,16 +4610,18 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         reason: String,
         afterPlay: @escaping @MainActor (AVPlayer) -> Void = { _ in }
     ) -> Bool {
+        let generation = playbackCommandGeneration
         if let mid = attachment?.mid,
            pendingManualReplayMid == mid {
             pendingManualReplayMid = nil
             pendingRecoverySeekTime = nil
             updateTimerLabelIfPossible(videoMid: mid, currentTime: .zero)
-            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] _ in
+            player.seek(to: .zero, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
                 DispatchQueue.main.async {
-                    guard let self,
+                    guard finished, let self,
                           let player,
                           self.player === player,
+                          self.playbackCommandGeneration == generation,
                           self.attachment?.mid == mid,
                           self.coordinatorWantsToPlay else { return }
                     self.logVerbose("🔁 manual replay seek to start (\(reason))")
@@ -4639,11 +4663,13 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         pendingRecoverySeekTime = nil
         beginFeedResumeCoverHold(for: player, target: resumeTime)
         updateLoadingSpinnerForPlayback(player)
-        player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] _ in
+        let generation = playbackCommandGeneration
+        player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
             DispatchQueue.main.async {
-                guard let self,
+                guard finished, let self,
                       let player,
                       self.player === player,
+                      self.playbackCommandGeneration == generation,
                       self.attachment?.mid == mid,
                       self.coordinatorWantsToPlay else { return }
                 self.logVerbose("🔄 feed resume seek (\(reason)) restored \(String(format: "%.1f", resumeTime.seconds))s")
@@ -5519,24 +5545,16 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                 schedulePlayerAcquireIfNeeded()
             }
 
-            // An embedded/quoted tweet's video inside a detail view is never added to
-            // VideoPlaybackCoordinator's video list (that registration only happens for
-            // feed contexts — see TweetCellContentView/EmbeddedTweetUIView), so it would never
-            // be selected as primary and coordinatorWantsToPlay would stay false forever.
-            // Drive it directly, matching the embeddedDetail precedent elsewhere.
-            if isVideoAttachment, shouldAcquirePlayer, isEmbeddedMedia,
-               NavigationStateManager.shared.isDetailViewActive {
-                handleCoordinatorPlayCommand()
-            }
-
             // Setup foreground observer for images and videos
             setupForegroundObserver()
         } else {
             // Fullscreen and detail both borrow the feed's shared AVPlayer. During
             // those transitions UIKit may report the feed cell as windowless/invisible,
             // but tearing down the feed surface forces a pause/reattach cycle on return.
+            // Embedded cells belong to detail, not the preserved feed; scrolling them
+            // offscreen must still pause and release their independent players.
             if OverlayVisibilityCoordinator.shared.isCovered ||
-                NavigationStateManager.shared.shouldPreserveFeedForDetailTransition {
+                (!isEmbeddedMedia && NavigationStateManager.shared.shouldPreserveFeedForDetailTransition) {
                 if NavigationStateManager.shared.shouldPreserveFeedForDetailTransition {
                     // The visible feed player may be borrowed by detail, but feed-only
                     // acquisition work must not land after ownership has transferred.

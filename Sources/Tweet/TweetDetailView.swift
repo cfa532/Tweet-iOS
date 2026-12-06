@@ -1517,6 +1517,7 @@ struct TweetDetailView: View {
         guard let attachments = displayTweet.attachments else { return }
         DetailVideoManager.shared.setMainTweetAttachments(
             attachments,
+            tweetId: displayTweet.mid,
             baseUrl: displayTweet.mediaBaseURL
         )
     }
@@ -2154,14 +2155,14 @@ struct TweetDetailView: View {
             if let _ = tweet.originalTweetId, let _ = tweet.originalAuthorId {
                 if let orig = forwardedCommentQuote == nil ? originalTweet : forwardedCommentParent {
                     VStack {
-                        // Use embedded rendering: prevents quoted tweet videos from loading/autoplaying
-                        // (avoids conflicts with feed/shared MediaCell players).
+                        // Embedded videos share the detail table's playback coordinator.
                         EmbeddedTweetView(
                             tweet: orig,
                             isPinned: false,
                             onTap: { selectedEmbeddedTweetForNavigation = $0 },
                             isEmbedded: true,
-                            onAvatarTapInProfile: { selectedCommentUserForNavigation = $0 }
+                            onAvatarTapInProfile: { selectedCommentUserForNavigation = $0 },
+                            quotingTweetId: displayTweet.mid
                         )
                     }
                     .padding(.horizontal)

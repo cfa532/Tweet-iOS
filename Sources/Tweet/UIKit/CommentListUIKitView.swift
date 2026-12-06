@@ -742,7 +742,7 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         var reportedNow = Set<String>()
 
         if let header = tableView.tableHeaderView {
-            updateAttachmentVideoVisibility(in: header, visibleRect: visibleRect, window: window)
+            updateAttachmentVideoVisibility(in: header, visibleRect: visibleRect, window: window, reportedNow: &reportedNow)
         }
 
         for cell in tableView.visibleCells {
@@ -789,7 +789,19 @@ private final class CommentListTableViewController: UIViewController, UITableVie
         lastReportedVideoCommentIds.removeAll()
     }
 
-    private func updateAttachmentVideoVisibility(in view: UIView, visibleRect: CGRect, window: UIWindow) {
+    private func updateAttachmentVideoVisibility(in view: UIView, visibleRect: CGRect, window: UIWindow, reportedNow: inout Set<String>) {
+        if let grid = view as? MediaGridUIView,
+           let coordinator = commentsVideoCoordinator,
+           let parentTweet,
+           let tweetId = grid.reportEmbeddedVideoVisibility(
+               to: coordinator,
+               outerTweetId: parentTweet.mid,
+               visibleRect: visibleRect,
+               coordinateSpace: window
+           ) {
+            reportedNow.insert(tweetId)
+            return
+        }
         if let marker = view as? DetailAttachmentVideoMarker.MarkerView {
             let frame = marker.convert(marker.bounds, to: window)
             let visibleHeight = max(0, frame.intersection(visibleRect).height)
@@ -807,7 +819,7 @@ private final class CommentListTableViewController: UIViewController, UITableVie
             return
         }
         for subview in view.subviews {
-            updateAttachmentVideoVisibility(in: subview, visibleRect: visibleRect, window: window)
+            updateAttachmentVideoVisibility(in: subview, visibleRect: visibleRect, window: window, reportedNow: &reportedNow)
         }
     }
 
