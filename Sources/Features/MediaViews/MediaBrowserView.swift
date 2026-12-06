@@ -356,6 +356,7 @@ struct MediaBrowserView: View {
         let cleanupImageStatesClosure: () -> Void
         @State private var isCompletingDismiss = false
         @State private var isVideoZoomed = false
+        @State private var videoSaveResult: (message: String, isError: Bool)?
 
         /// Find the next video attachment index after the current index (skips images/audio).
         /// Returns nil if there is no next video in this tweet.
@@ -388,6 +389,19 @@ struct MediaBrowserView: View {
                 .frame(width: geometry.size.width, height: geometry.size.height)
             }
             .statusBar(hidden: true)
+            // Save feedback belongs to the screen, outside clipped and moving media pages.
+            .overlay(alignment: .top) {
+                if let videoSaveResult {
+                    ToastView(message: videoSaveResult.message, type: videoSaveResult.isError ? .error : .success)
+                        .padding(.top, 60)
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: videoSaveResult?.message) {
+                guard videoSaveResult != nil else { return }
+                do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                videoSaveResult = nil
+            }
             .onAppear {
                 isVisible = true
                 UIApplication.shared.isIdleTimerDisabled = true
@@ -752,7 +766,10 @@ struct MediaBrowserView: View {
             .modifier(VideoDownloadOnLongPress(
                 url: url,
                 fileName: attachment.fileName,
-                mediaType: attachment.type
+                mediaType: attachment.type,
+                onShowToast: { message, isError in
+                    videoSaveResult = (message, isError)
+                }
             ))
             #endif
         }
@@ -1011,7 +1028,7 @@ struct VideoDownloadOnLongPress: ViewModifier {
     let url: URL
     let fileName: String?
     let mediaType: MediaType
-    @State private var result: (message: String, isError: Bool)?
+    let onShowToast: ((String, Bool) -> Void)?
 
     func body(content: Content) -> some View {
         // HLS is a playlist package, so only regular video files use this action.
@@ -1021,23 +1038,11 @@ struct VideoDownloadOnLongPress: ViewModifier {
                     Task { @MainActor in
                         do {
                             try await OriginalMediaDownload.save(from: url, fileName: fileName)
-                            result = (NSLocalizedString("Video saved to Downloads", comment: "Mac video save success"), false)
+                            onShowToast?(NSLocalizedString("Video saved to Downloads", comment: "Mac video save success"), false)
                         } catch {
-                            result = (NSLocalizedString("Failed to save video", comment: "Video save error"), true)
+                            onShowToast?(NSLocalizedString("Failed to save video", comment: "Video save error"), true)
                         }
                     }
-                }
-                .overlay(alignment: .top) {
-                    if let result {
-                        ToastView(message: result.message, type: result.isError ? .error : .success)
-                            .padding(16)
-                            .allowsHitTesting(false)
-                    }
-                }
-                .task(id: result?.message) {
-                    guard result != nil else { return }
-                    do { try await Task.sleep(for: .seconds(2)) } catch { return }
-                    result = nil
                 }
         } else {
             content

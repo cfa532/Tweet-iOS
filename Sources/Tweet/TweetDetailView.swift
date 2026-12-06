@@ -568,7 +568,8 @@ struct DetailMediaCell: View {
                     .modifier(VideoDownloadOnLongPress(
                         url: url,
                         fileName: attachment.fileName,
-                        mediaType: attachment.type
+                        mediaType: attachment.type,
+                        onShowToast: onShowToast
                     ))
                     #endif
                 case .audio:
@@ -1957,7 +1958,15 @@ struct TweetDetailView: View {
                                                 .modifier(VideoDownloadOnLongPress(
                                                     url: url,
                                                     fileName: attachment.fileName,
-                                                    mediaType: attachment.type
+                                                    mediaType: attachment.type,
+                                                    onShowToast: { message, isError in
+                                                        toastMessage = message
+                                                        toastIsError = isError
+                                                        showToast = true
+                                                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) {
+                                                            showToast = false
+                                                        }
+                                                    }
                                                 ))
                                                 #endif
                                                 .background(
