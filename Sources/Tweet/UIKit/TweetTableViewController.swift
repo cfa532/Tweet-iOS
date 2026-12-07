@@ -859,7 +859,12 @@ class TweetTableViewController: UITableViewController {
             return
         }
 
-        needsVideoLayerRefresh = false
+        // The proxy restart can post reloadVisibleVideosOnly before didBecomeActive.
+        // Cells refuse to play until the app is active, so a recovery run while
+        // inactive must leave the didBecomeActive layer refresh + resume pending.
+        if UIApplication.shared.applicationState == .active {
+            needsVideoLayerRefresh = false
+        }
         videoCoordinator.validatePlayersAfterBackground()
         videoCoordinator.resetForForegroundInfrastructureRecovery(reason: reason)
         lastVisibleTweetIds = []
