@@ -31,6 +31,7 @@ struct TweetTableView: UIViewControllerRepresentable {
     let onRefresh: (() async -> Void)?
     let onScroll: ((CGFloat, CGFloat) -> Void)?
     let onScrollStateChange: ((CGFloat, Bool, Bool) -> Void)?
+    let onScrollStopped: (([MimeiId]) -> Void)?
     /// Incremented by TweetListView's debounced memory maintenance to request a
     /// viewport-aware trim. The controller decides whether/how to trim and reports
     /// the result back via onTweetsTrimmed.
@@ -90,6 +91,7 @@ struct TweetTableView: UIViewControllerRepresentable {
         controller.onRefresh = onRefresh
         controller.onScroll = onScroll
         controller.onScrollStateChange = onScrollStateChange
+        controller.onScrollStopped = onScrollStopped
         controller.leadingPadding = leadingPadding
         controller.trailingPadding = trailingPadding
         controller.feedIdentifier = feedIdentifier
@@ -181,6 +183,7 @@ struct TweetTableView: UIViewControllerRepresentable {
         uiViewController.onRefresh = onRefresh
         uiViewController.onScroll = onScroll
         uiViewController.onScrollStateChange = onScrollStateChange
+        uiViewController.onScrollStopped = onScrollStopped
         uiViewController.leadingPadding = leadingPadding
         uiViewController.trailingPadding = trailingPadding
         uiViewController.feedIdentifier = feedIdentifier

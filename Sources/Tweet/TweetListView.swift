@@ -153,6 +153,15 @@ private enum TweetPaginationState: Equatable {
     }
 }
 
+/// One server read put off by cache-first paging (TweetListView.readCacheShownPagesFromServer).
+private struct DeferredPageRead {
+    let page: UInt
+    /// Read without `known`, for fresh counts on the page the user stopped on.
+    let isFullRead: Bool
+    /// The page was shown from the cache and its server read was owed.
+    let wasOwed: Bool
+}
+
 private enum TweetServerLoadRole {
     case refresh
     case pagination
@@ -162,7 +171,7 @@ private enum TweetServerLoadRole {
 struct TweetListView: View {
     // MARK: - Properties
     let title: String
-    let tweetFetcher: @MainActor @Sendable (UInt, UInt, Bool) async throws -> [Tweet?]
+    let tweetFetcher: @MainActor @Sendable (UInt, UInt, Bool, [MimeiId]) async throws -> [Tweet?]
     let onForegroundRefresh: (() async -> Void)?
     let showTitle: Bool
     let header: (() -> AnyView)?
@@ -239,6 +248,22 @@ struct TweetListView: View {
     /// Incremented when loading the NEXT page (bottom pagination) fails; the table shows
     /// the failure in its footer, in the same place as the "No more tweets" label.
     @State private var loadMoreFailureToken: Int = 0
+
+    // Cache-first paging. A page the cache can fill is shown from the cache only; its
+    // server read waits until the scroll stops (or runs at once if the feed is not being
+    // scrolled). Then the pages on screen are read in full to refresh their counts, and
+    // every other cache-shown page is read once with `known`, so only tweets the cache
+    // lacked come back in full. Scrolling again stops those reads between pages.
+    // Page 0 is outside this: its own load and refresh paths read it.
+    /// Tweet ids each page (>= 1) put on screen, from cache or server: the `known` window
+    /// for a page's server read, and the map from rows on screen back to their page.
+    @State private var pageTweetIds: [UInt: [MimeiId]] = [:]
+    /// Pages shown from the cache whose server read is still owed.
+    @State private var cacheOnlyPages: Set<UInt> = []
+    /// When each page was last claimed for a full read, so a user who keeps stopping on
+    /// the same page does not re-read it at every stop.
+    @State private var pageFullReadAt: [UInt: Date] = [:]
+    private let minimumFullReadInterval: TimeInterval = 60
     
     // Minimum duration to show the loading spinner (in seconds)
     private let minimumLoadingDuration: TimeInterval = 0.5
@@ -309,11 +334,27 @@ struct TweetListView: View {
     }
 
     private func applyPaginatedTweets(_ paginatedTweets: [Tweet], page: UInt) {
-        if preserveOrder || page > 0 {
-            tweets.appendTweetsPreservingOrder(paginatedTweets)
+        applyPaginatedTweets(paginatedTweets, appendingNewRows: preserveOrder || page > 0)
+    }
+
+    /// `appendingNewRows` puts tweets the list lacks at its end, in the order given;
+    /// otherwise they are merged into place by time. A read made when the scroll stops
+    /// covers a page in the middle of the list, so it merges (unless the list keeps server order): its
+    /// missing tweets belong beside the rows the user is looking at, not at the bottom.
+    private func applyPaginatedTweets(_ paginatedTweets: [Tweet], appendingNewRows: Bool) {
+        // Merge into a copy and write `tweets` only when the rows changed. A mutating call
+        // on the binding always runs its setter, which republishes the whole feed even when
+        // the page brought nothing new; a server reply for a page the cache already painted
+        // is usually exactly that. Rows already shown are updated in place by the merge
+        // (Tweet.update(from:) writes only fields that differ), so the copy carries those.
+        var merged = tweets
+        if appendingNewRows {
+            merged.appendTweetsPreservingOrder(paginatedTweets)
         } else {
-            tweets.mergeTweets(paginatedTweets)
+            merged.mergeTweets(paginatedTweets)
         }
+        guard merged != tweets else { return }
+        tweets = merged
         scheduleMemoryMaintenance(delay: 0.2)
     }
 
@@ -549,7 +590,7 @@ struct TweetListView: View {
     init(
         title: String,
         tweets: Binding<[Tweet]>,
-        tweetFetcher: @escaping @MainActor @Sendable (UInt, UInt, Bool) async throws -> [Tweet?],
+        tweetFetcher: @escaping @MainActor @Sendable (UInt, UInt, Bool, [MimeiId]) async throws -> [Tweet?],
         onForegroundRefresh: (() async -> Void)? = nil,
         showTitle: Bool = true,
         notifications: [TweetListNotification]? = nil,
@@ -698,6 +739,12 @@ struct TweetListView: View {
                     if atTopChanged || interactingChanged {
                         onScrollStateChange?(offset, isAtTop, isInteracting)
                     }
+                }
+            },
+            onScrollStopped: { visibleTweetIds in
+                // Next run-loop turn, for the same reason as onScrollStateChange above.
+                DispatchQueue.main.async {
+                    readCacheShownPagesFromServer(visibleTweetIds: visibleTweetIds)
                 }
             },
             trimRequestToken: trimRequestToken,
@@ -1079,7 +1126,7 @@ struct TweetListView: View {
         
         do {
             // Fetch fresh tweets from server (page 0, no cache)
-            let freshTweets = try await tweetFetcher(0, pageSize, false)
+            let freshTweets = try await tweetFetcher(0, pageSize, false, [])
             let validTweets = visibleTweetsExcludingDeleted(freshTweets.compactMap { $0 })
             
             await MainActor.run {
@@ -1142,7 +1189,7 @@ struct TweetListView: View {
             // Step 1: Load the first cached page for the first paint. This mirrors
             // Android: if the requested cached page has anything renderable, show it
             // immediately and let server refresh / scroll pagination handle the rest.
-            let tweetsFromCache = try await tweetFetcher(page, pageSize, true)
+            let tweetsFromCache = try await tweetFetcher(page, pageSize, true, [])
             let validPage = applyingOptimisticSavedListAdditions(
                 to: visibleTweetsExcludingDeleted(tweetsFromCache.compactMap { $0 }),
                 page: page
@@ -1260,7 +1307,7 @@ struct TweetListView: View {
         await onRefreshExtra?()
 
         do {
-            let cachedTweets = try await tweetFetcher(0, pageSize, true)
+            let cachedTweets = try await tweetFetcher(0, pageSize, true, [])
             let visibleCachedTweets = visibleTweetsExcludingDeleted(cachedTweets.compactMap { $0 })
 
             if !visibleCachedTweets.isEmpty {
@@ -1318,51 +1365,131 @@ struct TweetListView: View {
                 loadingStartTime = startTime
             }
 
-            // Step 1: Try to load from cache first for instant UX (best-effort, don't fail on cache errors)
-            var tweetsFromCache: [Tweet?] = []
+            // Step 1: the cache. When it puts new rows on screen, the page is done: no
+            // server read now. The read is owed (cacheOnlyPages) and runs when the scroll
+            // stops, so a fast scroll is fed from the cache alone and never waits on the
+            // server for pages the user is only passing through.
             do {
-                tweetsFromCache = try await tweetFetcher(page, pageSize, true)
+                let tweetsFromCache = try await tweetFetcher(page, pageSize, true, [])
 
-                // If we got cached tweets, show them immediately and hide the spinner.
-                // The network refresh (below) is then a silent background update.
                 if !tweetsFromCache.isEmpty {
-                    await MainActor.run {
+                    let cacheAddedRows = await MainActor.run {
                         // For preserveOrder lists (bookmarks/favorites), append in server order
                         // For other lists, merge with timestamp sorting
                         let visibleCachedTweets = visibleTweetsExcludingDeleted(tweetsFromCache.compactMap { $0 })
+                        let rowCountBefore = tweets.count
                         applyCachedPaginationTweets(
                             visibleCachedTweets,
                             page: page
                         )
-                        // Cache paints immediately, but pagination remains in-flight
-                        // until the server response for this page arrives. Otherwise
-                        // auto-load can race ahead using stale cache pages and later
-                        // server responses can reopen pagination out of order.
+                        guard tweets.count > rowCountBefore else { return false }
+                        pageTweetIds[page] = visibleCachedTweets.map(\.mid)
+                        cacheOnlyPages.insert(page)
+                        isLoadingMore = false
+                        loadingStartTime = nil
+                        return true
                     }
-                    print("✅ [PAGINATION] Loaded \(tweetsFromCache.count) tweets from cache for page \(page)")
+                    print("✅ [PAGINATION] Loaded \(tweetsFromCache.count) tweets from cache for page \(page), addedRows=\(cacheAddedRows)")
+                    if cacheAddedRows {
+                        // Not scrolling (e.g. pages loaded to fill the screen): there is no
+                        // scroll stop to wait for, so read now.
+                        await MainActor.run {
+                            if !isFeedScrollInteractionActive {
+                                readCacheShownPagesFromServer(visibleTweetIds: [])
+                            }
+                        }
+                        return
+                    }
                 }
             } catch {
                 // Cache fetch failed - not critical, we'll try server next
                 print("⚠️ [PAGINATION] Cache fetch failed for page \(page): \(error), will try server")
             }
 
-            // Step 2: Refresh from server in the background (always, even after a cache hit).
-            // Server response is the page boundary: only after it arrives may the
-            // next page be requested.
-            Task(priority: .utility) { @MainActor in
-                await loadFromServer(page: page, pageSize: pageSize, role: .pagination, completion: completion)
-
+            // Step 2: the cache added nothing, so the server supplies this page and the
+            // spinner stays until it does. Tweets the list already holds come back as stubs.
+            await loadFromServer(
+                page: page,
+                pageSize: pageSize,
+                role: .pagination,
+                knownTweetIds: await MainActor.run { knownTweetIds(around: page) },
+                completion: completion
+            )
+            await MainActor.run {
                 isLoadingMore = false
                 loadingStartTime = nil
             }
         }
     }
-    
+
+    /// Ids for the `known` parameter of page `page`'s server read: what pages page-1 ...
+    /// page+1 put on screen, limited to rows still in the list (the reply's stubs are
+    /// filled from those rows, so an id must not be listed once its row is gone). The
+    /// neighbouring pages absorb the small drift between cached and server page edges.
+    private func knownTweetIds(around page: UInt) -> [MimeiId] {
+        let window = (page > 0 ? page - 1 : page)...(page + 1)
+        let listed = Set(tweets.map(\.mid))
+        return window.flatMap { pageTweetIds[$0] ?? [] }.filter { listed.contains($0) }
+    }
+
+    /// Runs the server reads cache-first paging put off, once the scroll has stopped:
+    /// pages with rows on screen in full (fresh counts), at most once per
+    /// minimumFullReadInterval each; every other cache-shown page once with `known`.
+    /// Pages are read one at a time, and the run stops between pages if the user starts
+    /// scrolling again; unread pages stay owed for the next stop.
+    private func readCacheShownPagesFromServer(visibleTweetIds: [MimeiId]) {
+        let visible = Set(visibleTweetIds)
+        let now = Date()
+        let fullReads = pageTweetIds
+            .filter { _, ids in ids.contains(where: visible.contains) }
+            .map(\.key)
+            .filter { page in pageFullReadAt[page].map { now.timeIntervalSince($0) >= minimumFullReadInterval } ?? true }
+            .sorted()
+        let knownReads = cacheOnlyPages.subtracting(fullReads).sorted()
+        guard !fullReads.isEmpty || !knownReads.isEmpty else { return }
+
+        // Claim the pages now, so a second stop while these reads run does not repeat them.
+        let reads = fullReads.map { DeferredPageRead(page: $0, isFullRead: true, wasOwed: cacheOnlyPages.contains($0)) }
+            + knownReads.map { DeferredPageRead(page: $0, isFullRead: false, wasOwed: true) }
+        for read in reads {
+            if read.isFullRead { pageFullReadAt[read.page] = now }
+            cacheOnlyPages.remove(read.page)
+        }
+
+        Task { @MainActor in
+            for (index, read) in reads.enumerated() {
+                if isFeedScrollInteractionActive {
+                    releaseUnreadPages(reads[index...])
+                    return
+                }
+                let known = read.isFullRead ? [] : knownTweetIds(around: read.page)
+                do {
+                    let fetched = try await tweetFetcher(read.page, pageSize, false, known)
+                    let valid = visibleTweetsExcludingDeleted(fetched.compactMap { $0 })
+                    applyPaginatedTweets(valid, appendingNewRows: preserveOrder)
+                    pageTweetIds[read.page] = valid.map(\.mid)
+                } catch {
+                    DiagnosticLog.error("feed", "Deferred page read failed, feed=\(feedIdentifier) page=\(read.page) full=\(read.isFullRead): \(error)")
+                    releaseUnreadPages([read][...])
+                }
+            }
+        }
+    }
+
+    /// Undoes the claim on pages that were not read, so the next scroll stop picks them up.
+    private func releaseUnreadPages(_ reads: ArraySlice<DeferredPageRead>) {
+        for read in reads {
+            if read.isFullRead { pageFullReadAt[read.page] = nil }
+            if read.wasOwed { cacheOnlyPages.insert(read.page) }
+        }
+    }
+
     // MARK: - Server Loading (No Retry)
     private func loadFromServer(
         page: UInt,
         pageSize: UInt,
         role: TweetServerLoadRole,
+        knownTweetIds: [MimeiId] = [],
         completion: @escaping (Bool) -> Void
     ) async {
         var pageToLoad = page
@@ -1373,7 +1500,7 @@ struct TweetListView: View {
 
         while true {
             do {
-                let tweetsFromServer = try await tweetFetcher(pageToLoad, pageSize, false)
+                let tweetsFromServer = try await tweetFetcher(pageToLoad, pageSize, false, knownTweetIds)
                 let validServerTweets = visibleTweetsExcludingDeleted(tweetsFromServer.compactMap { $0 })
                 let shouldLoadNextPage = validServerTweets.isEmpty && tweetsFromServer.count >= pageSize
                 foundValidTweets = foundValidTweets || !validServerTweets.isEmpty
@@ -1387,6 +1514,9 @@ struct TweetListView: View {
                         pageSize: pageSize,
                         role: role
                     )
+                    if role == .pagination && pageToLoad > 0 {
+                        pageTweetIds[pageToLoad] = validServerTweets.map(\.mid)
+                    }
                 }
 
                 guard shouldLoadNextPage else {

@@ -1367,7 +1367,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         pageSize: UInt = 20,
         entry: String = "get_tweet_feed",
         ignoreFollowingTweetsDebounce: Bool = false,
-        onFollowingTweetsRpcStarted: (@Sendable () async -> Bool)? = nil
+        onFollowingTweetsRpcStarted: (@Sendable () async -> Bool)? = nil,
+        knownTweetIds: [MimeiId] = []
     ) async throws -> [Tweet?] {
         let isFollowingTweetUpdate = entry == HproseInstance.updateFollowingTweetsEntry
 
@@ -1442,6 +1443,13 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         if isFollowingTweetUpdate {
             params["hostid"] = appSnap.hostIds?.first
         }
+        // get_tweet_feed answers a slot whose id is listed here with a stub instead of the
+        // tweet object (see DATA_AND_SYNC_CONTRACT.md, "Feed pages with known ids"). Leither
+        // passes parameters as strings, so the list goes as JSON text.
+        if !knownTweetIds.isEmpty {
+            let data = try JSONSerialization.data(withJSONObject: knownTweetIds)
+            params["known"] = String(decoding: data, as: UTF8.self)
+        }
         let (rawResponse, responseClient) = await invokeRunMAppWithSource(using: client, entry: entry, params: params)
         let unwrappedResponse = try Self.unwrapV2Response(rawResponse)
         
@@ -1494,10 +1502,17 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         // Process main tweets
         var tweets: [Tweet?] = []
         for item in tweetsData {
+            if let tweetDict = item, tweetDict["known"] as? Bool == true {
+                // A stub for an id this request listed as known: the caller holds the tweet,
+                // so the slot is filled from the in-memory instance. Nothing new to cache.
+                let mid = tweetDict["mid"] as? String ?? ""
+                tweets.append(await MainActor.run { TweetStore.shared.tweet(mid: mid) })
+                continue
+            }
             if let tweetDict = item {
                 do {
                     let tweet = try await mergeTweetFromDict(tweetDict, attachAuthor: true, from: responseClient)
-                    
+
                     // Fetch author in background - will update singleton when complete
                     scheduleBackgroundAuthorFetch(authorId: tweet.authorId, context: "author")
 

@@ -433,7 +433,12 @@ class FollowingsTweetViewModel: ObservableObject {
         return filteredTweets
     }
     
-    func fetchTweets(page: UInt, pageSize: UInt, isPeriodicRefresh: Bool = false) async throws -> [Tweet?] {
+    func fetchTweets(
+        page: UInt,
+        pageSize: UInt,
+        isPeriodicRefresh: Bool = false,
+        knownTweetIds: [MimeiId] = []
+    ) async throws -> [Tweet?] {
         guard await beginPageZeroFetchIfNeeded(page: page, isPeriodicRefresh: isPeriodicRefresh) else {
             // TEMPORARY (Jul 2026 "no more tweets" flash investigation): a deduped
             // page-0 fetch returns [] here, which upstream (TweetListView) can't tell
@@ -487,7 +492,8 @@ class FollowingsTweetViewModel: ObservableObject {
             let serverTweets = try await hproseInstance.fetchTweetFeed(
                 user: hproseInstance.appUser,
                 pageNumber: page,
-                pageSize: pageSize
+                pageSize: pageSize,
+                knownTweetIds: knownTweetIds
             )
             print("🌐 [API RESPONSE] Received \(serverTweets.count) items (including nils)")
             let filteredTweets = serverTweets.compactMap{ $0 }
@@ -500,11 +506,8 @@ class FollowingsTweetViewModel: ObservableObject {
                 }
             }
             
-            // Cache main feed tweets under an explicit list key for efficient loading.
-            let cacheKey = TweetCacheManager.mainFeedCacheKey(appUserId: hproseInstance.appUser.mid)
-            for tweet in serverTweets.compactMap({ $0 }) {
-                TweetCacheManager.shared.saveTweet(tweet, userId: cacheKey)
-            }
+            // No cache write here: fetchTweetFeed already saves every tweet it receives under
+            // the main-feed key. Slots answered as "known" stubs are tweets the cache has.
             if page == 0 {
                 if isPeriodicRefresh {
                     await refreshFollowingTweetsAsync(pageSize: pageSize)

@@ -16,7 +16,7 @@ struct FollowingsTweetView: View {
         TweetListView(
             title: "",
             tweets: $viewModel.tweets,
-            tweetFetcher: { page, size, isFromCache in
+            tweetFetcher: { page, size, isFromCache, knownTweetIds in
                 let startTime = Date()
                 if isFromCache {
                     print("📋 [CACHE LOAD] Fetching page \(page) from cache")
@@ -37,7 +37,7 @@ struct FollowingsTweetView: View {
                     return tweetsToReturn
                 } else {
                     print("🌐 [SERVER LOAD] Fetching page \(page) from server")
-                    let serverTweets = try await viewModel.fetchTweets(page: page, pageSize: size)
+                    let serverTweets = try await viewModel.fetchTweets(page: page, pageSize: size, knownTweetIds: knownTweetIds)
                     let elapsed = Date().timeIntervalSince(startTime) * 1000
                     let validCount = serverTweets.compactMap{$0}.count
                     print("✅ [SERVER LOAD] Returned \(validCount) tweets in \(String(format: "%.1f", elapsed))ms")

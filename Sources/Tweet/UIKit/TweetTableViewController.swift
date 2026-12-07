@@ -146,6 +146,9 @@ class TweetTableViewController: UITableViewController {
     var headerViewBuilder: (() -> AnyView)?
     var onScroll: ((CGFloat, CGFloat) -> Void)?  // (offset, delta)
     var onScrollStateChange: ((CGFloat, Bool, Bool) -> Void)?  // (offset, isAtTop, isInteracting)
+    /// Called once each time a scroll comes to rest, with the ids of the tweet rows on
+    /// screen. TweetListView reads the pages behind them from the server at that point.
+    var onScrollStopped: (([MimeiId]) -> Void)?
     /// Fired after a viewport-aware memory trim so the SwiftUI-side binding can be
     /// kept in sync with what the table view actually rendered.
     var onTweetsTrimmed: (([Tweet]) -> Void)?
@@ -1741,7 +1744,19 @@ class TweetTableViewController: UITableViewController {
         //
         // Deferring until scroll stops is safe: applyDeferredTableChromeUpdatesAfterScroll is
         // called from scrollViewDidEndDragging / scrollViewDidEndDecelerating.
-        if isTableAttachedForDataMutation, isScrollInteractionActive {
+        //
+        // Exception: a plain append on the main feed goes on to Case 2, which inserts it
+        // mid-scroll when the user is about to run out of rows (and holds it otherwise).
+        // Holding every append made a fast fling hit the end of the shown rows and wait
+        // at the spinner for the scroll to stop, though the next page was already loaded.
+        // The main feed is not embedded in a SwiftUI profile, so the freeze above does not
+        // apply to it. Only when nothing else is held, so a held update cannot later be
+        // re-applied over the appended rows.
+        let isMainFeedAppend = feedIdentifier == "mainFeed"
+            && deferredTweets == nil
+            && newTweets.count > oldCount
+            && zip(oldTweets, newTweets).allSatisfy { $0.mid == $1.mid }
+        if isTableAttachedForDataMutation, isScrollInteractionActive, !isMainFeedAppend {
             deferredTweets = newTweets
             // Pre-warm text heights while the user is still scrolling so that by the time
             // scroll stops and insertRowsAtIndexPaths fires, estimatedHeightForRowAt is fast.
@@ -2123,7 +2138,14 @@ class TweetTableViewController: UITableViewController {
             return
         }
 
-        let totalRows = pinnedTweets.count + tweets.count
+        // Count the rows the list already holds, not only the ones the table shows. While
+        // the feed scrolls, updates wait in deferredTweets / pendingScrollDeferredTweets
+        // until it stops; counting only shown rows kept `remainingRows` under the trigger
+        // for the whole gesture, so each swipe requested more pages that were already
+        // fetched but not yet shown, until the cache ran out and the server was asked for
+        // pages far below the viewport.
+        let heldOrShownTweets = deferredTweets ?? pendingScrollDeferredTweets ?? tweets
+        let totalRows = pinnedTweets.count + heldOrShownTweets.count
         let remainingRows = max(0, totalRows - 1 - lastVisibleRow)
         guard remainingRows < dynamicLoadMoreTriggerRows() else { return }
 
@@ -3304,6 +3326,12 @@ class TweetTableViewController: UITableViewController {
         let contentInsetBottom = scrollView.contentInset.bottom
         let bottomOffset = scrollView.contentOffset.y + scrollViewHeight - contentHeight + contentInsetBottom
 
+        // An append held earlier in this gesture (Case 2 in updateTweets) is inserted once
+        // the user gets close to the end of the shown rows, instead of at scroll stop.
+        if isUserDrivenScroll, pendingScrollDeferredTweets != nil, isRunningLowOnRowsBelowViewport() {
+            flushScrollDeferredTweets()
+        }
+
         if isUserDrivenScroll {
             triggerAutoLoadMoreIfNeeded(
                 reason: "scroll",
@@ -3417,6 +3445,14 @@ class TweetTableViewController: UITableViewController {
             runScrollStopPreloadWhenIdle()
         }
         notifyScrollStateChanged(scrollView)
+        if !decelerate {
+            notifyScrollStopped()
+        }
+    }
+
+    private func notifyScrollStopped() {
+        let visibleIds = (tableView.indexPathsForVisibleRows ?? []).compactMap { tweetForRow($0.row)?.mid }
+        onScrollStopped?(visibleIds)
     }
 
     /// Set while an upward drag is in progress; consumed when the finger lifts.
@@ -3458,6 +3494,7 @@ class TweetTableViewController: UITableViewController {
 
         applyDeferredTableChromeUpdatesAfterScroll()
         notifyScrollStateChanged(scrollView)
+        notifyScrollStopped()
     }
 
     private func runScrollStopPreloadWhenIdle(attempt: Int = 0) {

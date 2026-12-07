@@ -511,7 +511,7 @@ struct TweetListDestinationView: View {
         TweetListView(
             title: listTitle(isAppUser: isTargetAppUser),
             tweets: $tweets,
-            tweetFetcher: { page, size, isFromCache in
+            tweetFetcher: { page, size, isFromCache, _ in
                 if isFromCache {
                     let tweetType: UserContentType = destination.listType == .BOOKMARKS ? .BOOKMARKS : .FAVORITES
                     let cacheKey = tweetType == .BOOKMARKS

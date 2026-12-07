@@ -193,7 +193,7 @@ struct ProfileTweetsSection<Header: View>: View {
         TweetListView(
             title: "",
             tweets: $viewModel.tweets,
-            tweetFetcher: { page, size, isFromCache in
+            tweetFetcher: { page, size, isFromCache, _ in
                 let startTime = Date()
                 if isFromCache {
                     print("📋 [PROFILE CACHE LOAD] Fetching page \(page) from cache for \(user.mid)")
