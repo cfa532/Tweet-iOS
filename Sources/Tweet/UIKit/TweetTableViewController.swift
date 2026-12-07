@@ -659,6 +659,15 @@ class TweetTableViewController: UITableViewController {
     /// This prevents the white space issue caused by safe area inset recalculation
     /// Also handles video player memory management (release on background, restore on foreground)
     private func setupForegroundBackgroundObservers() {
+        // Cold launch: willEnterForeground fired before this feed existed, so
+        // handleAppWillEnterForeground never armed the didBecomeActive resume.
+        // Cells refuse to play while the app is inactive, so without this the
+        // launch primary sits paused on a ready, buffered player until an
+        // unrelated event (scroll, overlay close) re-drives playback.
+        if UIApplication.shared.applicationState != .active {
+            needsVideoLayerRefresh = true
+        }
+
         // Save scroll position and release video players when app goes to background
         backgroundObserver = NotificationCenter.default.addObserver(
             forName: UIApplication.didEnterBackgroundNotification,  // Changed from willResignActive
