@@ -45,6 +45,9 @@ class EmbeddedTweetUIView: UIView {
     private var textLeading: NSLayoutConstraint!
     private var avatarSubscription: AnyCancellable?
     private var posterSubscription: AnyCancellable?
+    private var routeSubscription: AnyCancellable?
+    /// The node the attachment preview was requested from.
+    private var previewBaseURL: URL?
     private var imageRequestID: String?
     private var loadTask: Task<Void, Never>?
     private weak var loadedTweet: Tweet?
@@ -216,13 +219,40 @@ class EmbeddedTweetUIView: UIView {
             attachmentView.isHidden = false
             textLeading.constant = 8
             loadPreview(attachment, from: tweet)
+            // The preview's node is chosen once, often before the original author's
+            // route is known (a cached original's author is refreshed in the
+            // background). Reload a preview that has not arrived when that route
+            // moves, as the feed's own media cells do.
+            let authorId = tweet.authorId
+            routeSubscription = NotificationCenter.default.publisher(for: .userDidUpdate)
+                .compactMap { $0.userInfo?["userId"] as? String }
+                .filter { $0 == authorId }
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] _ in self?.reloadPreviewAfterRouteChange() }
         }
         TweetCacheManager.shared.markTweetAccessed(tweet.mid)
     }
 
+    private static func previewBaseURL(for tweet: Tweet) -> URL {
+        tweet.mediaBaseURL ?? HproseInstance.shared.appUser.baseUrl ?? HproseInstance.baseUrl
+    }
+
+    private func reloadPreviewAfterRouteChange() {
+        guard let tweet = loadedTweet,
+              let attachment = tweet.attachments?.first,
+              thumbnailView.image == nil,
+              Self.previewBaseURL(for: tweet) != previewBaseURL else { return }
+        if let imageRequestID { GlobalImageLoadManager.shared.cancelLoad(id: imageRequestID) }
+        imageRequestID = nil
+        posterSubscription = nil
+        BlackList.shared.clearAfterRouteChange(MimeiId(attachment.mid))
+        loadPreview(attachment, from: tweet)
+    }
+
     private func loadPreview(_ attachment: MimeiFileType, from tweet: Tweet) {
         let mediaId = attachment.mid
-        let baseURL = tweet.mediaBaseURL ?? HproseInstance.shared.appUser.baseUrl ?? HproseInstance.baseUrl
+        let baseURL = Self.previewBaseURL(for: tweet)
+        previewBaseURL = baseURL
         guard let url = attachment.getUrl(baseURL) else { return }
 
         switch attachment.type {
@@ -301,6 +331,8 @@ class EmbeddedTweetUIView: UIView {
         if let imageRequestID { GlobalImageLoadManager.shared.cancelLoad(id: imageRequestID) }
         imageRequestID = nil
         posterSubscription = nil
+        routeSubscription = nil
+        previewBaseURL = nil
         avatarSubscription = nil
         avatarView.prepareForReuse()
         headerView.prepareForReuse()
