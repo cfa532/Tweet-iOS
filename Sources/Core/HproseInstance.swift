@@ -2208,6 +2208,36 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         }
     }
     
+    /// Hprose invokes block until their response/timeout and do not observe task
+    /// cancellation. A task group would therefore wait for every losing RPC before
+    /// returning its winner. Keep these read-only attempts unstructured so a slow
+    /// provider cannot hold up the next detail/comment read. Only the returned
+    /// winner is merged into the model by the caller.
+    private func firstSuccessfulRoute<Value: Sendable>(
+        in addresses: [String],
+        read: @escaping @Sendable (String) async -> Value?
+    ) async -> Value? {
+        guard !addresses.isEmpty, !Task.isCancelled else { return nil }
+        let (responses, continuation) = AsyncStream<Value?>.makeStream()
+        let attempts = addresses.map { address in
+            Task {
+                continuation.yield(await read(address))
+            }
+        }
+        defer {
+            continuation.finish()
+            attempts.forEach { $0.cancel() }
+        }
+
+        var remaining = attempts.count
+        for await response in responses {
+            if let response { return response }
+            remaining -= 1
+            if remaining == 0 { break }
+        }
+        return nil
+    }
+
     /// Resolve a detail-page author by racing real get_user reads in bounded batches.
     /// Cached user data is rendered by the view before this starts; it is never used
     /// as proof that an old route still serves the author.
@@ -2227,63 +2257,48 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let batch = Array(candidates[batchStart..<batchEnd])
             hproseDebug("DEBUG: [fetchUserForDetail] Racing get_user batch \(batchStart / batchSize + 1) with \(batch.count) route(s) for \(userId)")
 
-            let winner = await withTaskGroup(
-                of: UserRouteRaceResult?.self,
-                returning: UserRouteRaceResult?.self
-            ) { group in
-                for address in batch {
-                    group.addTask {
-                        guard !Task.isCancelled,
-                              let candidateURL = URL(string: self.ensureHttpPrefix(address)) else {
-                            return nil
-                        }
-                        do {
-                            let requestParams: [String: Any] = [
-                                "aid": applicationID,
-                                "ver": "last",
-                                "version": "v3",
-                                "userid": userId,
-                                "v4only": "false"
-                            ]
-                            let client = self.clientPool.getClientByUrl(for: candidateURL.absoluteString, timeout: 15)
-                            let compatibleClient = try await self.storageCompatibleClient(
-                                client,
-                                entry: "get_user",
-                                params: requestParams,
-                                ownerID: userId
-                            )
-                            let confirmedBaseURL = try Self.storageBaseURL(for: compatibleClient)
-                            guard let rawResponse = await self.invokeApplication(
-                                using: compatibleClient,
-                                entry: "get_user",
-                                params: requestParams
-                            ) else {
-                                return nil
-                            }
-                            if rawResponse is Error { return nil }
-                            let response = try Self.unwrapV2Response(rawResponse)
-                            guard let userData = response as? [String: Any],
-                                  userData["mid"] as? String == userId,
-                                  let username = userData["username"] as? String,
-                                  !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-                                  userData["hostIds"] is [String] else {
-                                return nil
-                            }
-                            return UserRouteRaceResult(userData: userData, baseURL: confirmedBaseURL)
-                        } catch {
-                            hproseDebug("DEBUG: [fetchUserForDetail] get_user failed via \(address): \(error)")
-                            return nil
-                        }
-                    }
+            let winner = await firstSuccessfulRoute(in: batch) { address -> UserRouteRaceResult? in
+                guard !Task.isCancelled,
+                      let candidateURL = URL(string: self.ensureHttpPrefix(address)) else {
+                    return nil
                 }
-
-                for await result in group {
-                    if let result {
-                        group.cancelAll()
-                        return result
+                do {
+                    let requestParams: [String: Any] = [
+                        "aid": applicationID,
+                        "ver": "last",
+                        "version": "v3",
+                        "userid": userId,
+                        "v4only": "false"
+                    ]
+                    let client = self.clientPool.getClientByUrl(for: candidateURL.absoluteString, timeout: 15)
+                    let compatibleClient = try await self.storageCompatibleClient(
+                        client,
+                        entry: "get_user",
+                        params: requestParams,
+                        ownerID: userId
+                    )
+                    let confirmedBaseURL = try Self.storageBaseURL(for: compatibleClient)
+                    guard let rawResponse = await self.invokeApplication(
+                        using: compatibleClient,
+                        entry: "get_user",
+                        params: requestParams
+                    ) else {
+                        return nil
                     }
+                    if rawResponse is Error { return nil }
+                    let response = try Self.unwrapV2Response(rawResponse)
+                    guard let userData = response as? [String: Any],
+                          userData["mid"] as? String == userId,
+                          let username = userData["username"] as? String,
+                          !username.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                          userData["hostIds"] is [String] else {
+                        return nil
+                    }
+                    return UserRouteRaceResult(userData: userData, baseURL: confirmedBaseURL)
+                } catch {
+                    hproseDebug("DEBUG: [fetchUserForDetail] get_user failed via \(address): \(error)")
+                    return nil
                 }
-                return nil
             }
 
             guard let winner else { continue }
@@ -2392,57 +2407,42 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let batch = Array(candidates[batchStart..<batchEnd])
             hproseDebug("DEBUG: [fetchTweetFromProviders] Racing get_tweet batch \(batchStart / batchSize + 1) with \(batch.count) route(s) for \(tweetId)")
 
-            let winner = await withTaskGroup(
-                of: TweetRouteRaceResult?.self,
-                returning: TweetRouteRaceResult?.self
-            ) { group in
-                for address in batch {
-                    group.addTask {
-                        guard !Task.isCancelled,
-                              let candidateURL = URL(string: self.ensureHttpPrefix(address)) else {
-                            return nil
-                        }
-                        do {
-                            var requestParams: [String: Any] = [
-                                "aid": self.appId,
-                                "ver": "last",
-                                "version": "v2",
-                                "tweetid": tweetId,
-                                "appuserid": appUserID,
-                                "fromdetailview": Self.rpcBool(true)
-                            ]
-                            if let authorHostID {
-                                requestParams["authorhostid"] = authorHostID
-                            }
-                            let client = self.clientPool.getClientByUrl(for: candidateURL.absoluteString, timeout: 15)
-                            let (rawResponse, responseClient) = await self.invokeRunMAppWithSource(
-                                using: client,
-                                entry: "get_tweet",
-                                params: requestParams,
-                                storageOwnerID: authorId
-                            )
-                            let response = try Self.unwrapV2Response(rawResponse)
-                            guard let tweetData = response as? [String: Any],
-                                  tweetData["mid"] as? String == tweetId,
-                                  let returnedAuthorId = tweetData["authorId"] as? String,
-                                  authorId == nil || returnedAuthorId == authorId else {
-                                return nil
-                            }
-                            return TweetRouteRaceResult(tweetData: tweetData, client: responseClient)
-                        } catch {
-                            hproseDebug("DEBUG: [fetchTweetFromProviders] get_tweet failed via \(address): \(error)")
-                            return nil
-                        }
-                    }
+            let winner = await firstSuccessfulRoute(in: batch) { address -> TweetRouteRaceResult? in
+                guard !Task.isCancelled,
+                      let candidateURL = URL(string: self.ensureHttpPrefix(address)) else {
+                    return nil
                 }
-
-                for await result in group {
-                    if let result {
-                        group.cancelAll()
-                        return result
+                do {
+                    var requestParams: [String: Any] = [
+                        "aid": self.appId,
+                        "ver": "last",
+                        "version": "v2",
+                        "tweetid": tweetId,
+                        "appuserid": appUserID,
+                        "fromdetailview": Self.rpcBool(true)
+                    ]
+                    if let authorHostID {
+                        requestParams["authorhostid"] = authorHostID
                     }
+                    let client = self.clientPool.getClientByUrl(for: candidateURL.absoluteString, timeout: 15)
+                    let (rawResponse, responseClient) = await self.invokeRunMAppWithSource(
+                        using: client,
+                        entry: "get_tweet",
+                        params: requestParams,
+                        storageOwnerID: authorId
+                    )
+                    let response = try Self.unwrapV2Response(rawResponse)
+                    guard let tweetData = response as? [String: Any],
+                          tweetData["mid"] as? String == tweetId,
+                          let returnedAuthorId = tweetData["authorId"] as? String,
+                          authorId == nil || returnedAuthorId == authorId else {
+                        return nil
+                    }
+                    return TweetRouteRaceResult(tweetData: tweetData, client: responseClient)
+                } catch {
+                    hproseDebug("DEBUG: [fetchTweetFromProviders] get_tweet failed via \(address): \(error)")
+                    return nil
                 }
-                return nil
             }
 
             if let winner { return winner }

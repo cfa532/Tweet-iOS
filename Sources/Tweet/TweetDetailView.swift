@@ -1756,9 +1756,8 @@ struct TweetDetailView: View {
             let existingIds = Set(comments.map { $0.mid })
             comments.append(contentsOf: cached.filter { !existingIds.contains($0.mid) })
             comments.sort { $0.timestamp > $1.timestamp }
-            // The first server read is chained after the detail tweet read in
-            // setupInitialData; this task only paints the cache and schedules the
-            // one follow-up refresh.
+            // setupInitialData owns the first server page; this task paints the
+            // cache and schedules the one follow-up refresh.
             do { try await Task.sleep(for: .seconds(15)) } catch { return }
             await refreshComments()
         }
@@ -2275,12 +2274,9 @@ struct TweetDetailView: View {
     private func setupInitialData() {
         configureCommentCacheContextIfNeeded()
 
-        // The fromDetailView read is what makes the serving node sync this tweet and its
-        // comments, and it records the tweet's readNodeURL that get_comments requires.
-        // Comments are therefore fetched only after it returns (as TweetWeb does); racing
-        // it hit an unsynced node and returned an empty first page. A failed read still
-        // falls through to the comments refresh. The cached list is painted separately
-        // by the comments task, so a slow read does not leave the screen empty.
+        // A feed-loaded parent already identifies the node to read its comments from.
+        // Read its first page alongside the detail refresh when comments are expected.
+        // An unresolved parent must first establish that route through get_tweet.
         if initialLoadParentTweetId != tweet.mid {
             initialLoadParentTweetId = tweet.mid
             Task {
@@ -2288,8 +2284,15 @@ struct TweetDetailView: View {
                 // going and fills the list when it lands, but the spinner does not wait.
                 isLoadingComments = true
                 await runWithSpinnerCap {
-                    await doReadTweet(isInitialLoad: true)
-                    await refreshComments()
+                    if displayTweet.readNodeURL != nil, (displayTweet.commentCount ?? 0) > 0 {
+                        async let tweetRead: Void = doReadTweet(isInitialLoad: true)
+                        await refreshComments(firstPageOnly: true)
+                        isLoadingComments = false
+                        await tweetRead
+                    } else {
+                        await doReadTweet(isInitialLoad: true)
+                        await refreshComments(firstPageOnly: true)
+                    }
                 }
                 isLoadingComments = false
             }
@@ -2472,7 +2475,7 @@ struct TweetDetailView: View {
     }
 
     // Only a short server page marks the end; unresolved and duplicate rows still count.
-    private func refreshComments() async {
+    private func refreshComments(firstPageOnly: Bool = false) async {
         let parent = displayTweet
         do {
             var currentPage: UInt = 0
@@ -2497,7 +2500,7 @@ struct TweetDetailView: View {
                     comments.sort { $0.timestamp > $1.timestamp }
                     TweetDetailCommentsCache.shared.setComments(comments, for: parent.mid)
                 }
-                if freshComments.count < pageSize { break }
+                if firstPageOnly || freshComments.count < pageSize { break }
                 currentPage += 1
             }
         } catch {}
