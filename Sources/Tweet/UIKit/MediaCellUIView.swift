@@ -3640,6 +3640,11 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                     return
                 }
                 player.pause()
+                // The fade-out above is a transient pause effect; isMuted (not
+                // volume) is the real audio gate for feed playback (see
+                // applyFeedMuteState). Leaving volume at 0 here would silence
+                // the player even after the mute button later sets isMuted = false.
+                player.volume = 1.0
             })
         } else {
             refreshVisualStateAfterCoordinatorStopped()
