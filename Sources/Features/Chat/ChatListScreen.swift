@@ -462,7 +462,8 @@ struct ChatSessionRow: View {
                     Text(getMessagePreview())
                         .font(.system(size: 16, weight: .regular))
                         .foregroundColor(.primary)
-                        .lineLimit(2)
+                        .lineLimit(1)
+                        .truncationMode(.tail)
                         .multilineTextAlignment(.leading)
                 }
                 
