@@ -372,7 +372,38 @@ enum VideoFrameExtractor {
         // Keep it lightweight; we only need fast, small frame extraction.
         CIContextOption.useSoftwareRenderer: false
     ])
-    
+
+    /// Colour space that makes a video cover look like the playing video.
+    ///
+    /// AVPlayerLayer puts SDR video pixel values on screen unconverted. Decoded
+    /// frames and AVAssetImageGenerator images are tagged BT.709 (even for files
+    /// with no colour tags), so Core Image and UIKit colour-manage them to sRGB,
+    /// which lifts them ~12% brighter than the layer shows the same frame — the
+    /// cover→video handoff then visibly flicks. Tagging the frame sRGB keeps its
+    /// values exactly as the layer displays them (measured on the Simulator:
+    /// layer luma 61.13, sRGB-tagged cover 61.09, 709-managed cover 68.7).
+    /// HDR (PQ/HLG) frames keep their own colour space; no match was measured for them.
+    static let videoLayerColorSpace = CGColorSpace(name: CGColorSpace.sRGB)!
+
+    private static func isHDRTransfer(_ pixelBuffer: CVPixelBuffer) -> Bool {
+        guard let transfer = CVBufferCopyAttachment(pixelBuffer, kCVImageBufferTransferFunctionKey, nil) as? String else {
+            return false
+        }
+        return transfer == (kCVImageBufferTransferFunction_ITU_R_2100_HLG as String)
+            || transfer == (kCVImageBufferTransferFunction_SMPTE_ST_2084_PQ as String)
+    }
+
+    /// Wrap an AVAssetImageGenerator frame as a video cover that matches the
+    /// playing video's colours (see `videoLayerColorSpace`).
+    static func coverImage(fromGenerated cgImage: CGImage) -> UIImage {
+        guard let space = cgImage.colorSpace,
+              !CGColorSpaceUsesITUR_2100TF(space),
+              let retagged = cgImage.copy(colorSpace: videoLayerColorSpace) else {
+            return UIImage(cgImage: cgImage)
+        }
+        return UIImage(cgImage: retagged)
+    }
+
     /// Convert a pixel buffer to a downscaled UIImage (for feed placeholders).
     static func makeDownscaledUIImage(from pixelBuffer: CVPixelBuffer, maxDimension: CGFloat = 720) -> UIImage? {
         // Validate pixel buffer dimensions first before creating CIImage
@@ -384,7 +415,9 @@ enum VideoFrameExtractor {
             return nil
         }
         
-        let ciImage = CIImage(cvPixelBuffer: pixelBuffer)
+        let ciImage = isHDRTransfer(pixelBuffer)
+            ? CIImage(cvPixelBuffer: pixelBuffer)
+            : CIImage(cvPixelBuffer: pixelBuffer, options: [.colorSpace: videoLayerColorSpace])
         let extent = ciImage.extent
 
         // Validate extent dimensions are finite, positive, and reasonable
@@ -475,7 +508,12 @@ enum VideoFrameExtractor {
             return image
         }
 
-        let renderer = UIGraphicsImageRenderer(size: targetSize)
+        // Scale 1: `targetSize` is in pixels (the source CGImage-backed image has
+        // scale 1). The default format uses the screen scale, which stored a
+        // 720px cover as a 3x bitmap (2160px, ~10MB) with no extra detail.
+        let format = UIGraphicsImageRendererFormat.default()
+        format.scale = 1
+        let renderer = UIGraphicsImageRenderer(size: targetSize, format: format)
         return renderer.image { _ in
             image.draw(in: CGRect(origin: .zero, size: targetSize))
         }

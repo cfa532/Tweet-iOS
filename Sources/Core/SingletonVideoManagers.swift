@@ -1209,7 +1209,7 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
         generator.maximumSize = CGSize(width: 720, height: 720)
         generator.generateCGImageAsynchronously(for: captureTime) { cgImage, _, error in
             guard let cgImage, error == nil else { return }
-            let image = UIImage(cgImage: cgImage)
+            let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
                 guard self.transitionPosterMediaID == mediaID else { return }
                 self.transitionPoster = image
@@ -4602,7 +4602,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
         generator.requestedTimeToleranceAfter = .positiveInfinity
         generator.generateCGImagesAsynchronously(forTimes: [NSValue(time: captureTime)]) { _, cgImage, _, result, _ in
             guard result == .succeeded, let cgImage else { return }
-            let image = UIImage(cgImage: cgImage)
+            let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
                 guard !VideoFrameExtractor.isMostlyBlack(image) else { return }
                 VideoPlaybackSessionStore.shared.noteDecodedFrame(mediaID: mediaID, time: captureTime)

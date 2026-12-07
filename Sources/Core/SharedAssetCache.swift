@@ -2561,7 +2561,7 @@ class SharedAssetCache: ObservableObject {
             for time in candidates {
                 guard time.isValid,
                       let pixelBuffer = output.copyPixelBuffer(forItemTime: time, itemTimeForDisplay: &displayTime),
-                      let image = VideoFrameExtractor.makeDownscaledUIImage(from: pixelBuffer, maxDimension: 480) else {
+                      let image = VideoFrameExtractor.makeDownscaledUIImage(from: pixelBuffer, maxDimension: 720) else {
                     continue
                 }
                 // Reject blank frames here too — the luminance check decodes the image,
@@ -2601,7 +2601,7 @@ class SharedAssetCache: ObservableObject {
     private func generateThumbnail(from asset: AVAsset, for mediaID: String) {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 480, height: 480)
+        generator.maximumSize = CGSize(width: 720, height: 720)
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
         let times = [0.0, 0.1, 0.5, 1.0].map {
@@ -2609,7 +2609,7 @@ class SharedAssetCache: ObservableObject {
         }
         generator.generateCGImagesAsynchronously(forTimes: times) { _, cgImage, _, result, _ in
             guard result == .succeeded, let cgImage else { return }
-            let image = UIImage(cgImage: cgImage)
+            let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
                 guard self.cachedThumbnail(for: mediaID) == nil else { return }
                 self.storeCachedThumbnail(image, for: mediaID, source: "preload")
@@ -2681,7 +2681,7 @@ class SharedAssetCache: ObservableObject {
 
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
-        generator.maximumSize = CGSize(width: 480, height: 480)
+        generator.maximumSize = CGSize(width: 720, height: 720)
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
         let times = [0.0, 0.1, 0.5, 1.0].map {
@@ -2689,7 +2689,7 @@ class SharedAssetCache: ObservableObject {
         }
         generator.generateCGImagesAsynchronously(forTimes: times) { _, cgImage, _, result, _ in
             guard result == .succeeded, let cgImage else { return }
-            let image = UIImage(cgImage: cgImage)
+            let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
                 guard self.cachedThumbnail(for: mediaID) == nil else { return }
                 self.storeCachedThumbnail(image, for: mediaID, source: "cached-asset")
