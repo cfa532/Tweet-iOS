@@ -420,46 +420,11 @@ class Tweet: @MainActor Identifiable, @MainActor Codable, ObservableObject {
     /// - Throws: DecodingError if the update fails
     /// Merges server values onto this instance.
     ///
-    /// Every write here is guarded on the value actually differing. Assigning a `@Published`
-    /// property publishes whether or not the value changed, and this runs for each tweet a
-    /// paginated response hands back that the feed already holds — which, on a ranked feed,
-    /// is most of them. Unguarded, one merge woke every bound cell (body, action bar,
-    /// header) for a row whose content was byte-identical, mid-scroll.
+    /// Uses the same full-snapshot merge as network and cache records, including removals.
+    /// The store guards assignments to `@Published` viewer flags and counts so unchanged
+    /// paginated rows do not publish separately for each property.
     func update(from other: Tweet) throws {
-        storageFormat = other.storageFormat ?? storageFormat
-        if let readNodeURL = other.readNodeURL { self.readNodeURL = readNodeURL }
-        applyRenderAffectingUpdate {
-            // Update all properties except author
-            if let content = other.content, content != self.content { self.content = content }
-            if let title = other.title, title != self.title { self.title = title }
-            if let originalTweetId = other.originalTweetId, originalTweetId != self.originalTweetId {
-                self.originalTweetId = originalTweetId
-            }
-            if let originalAuthorId = other.originalAuthorId, originalAuthorId != self.originalAuthorId {
-                self.originalAuthorId = originalAuthorId
-            }
-            if let quotedCommentAuthorId = other.quotedCommentAuthorId {
-                self.quotedCommentAuthorId = quotedCommentAuthorId
-            }
-            if let parentTweetId = other.parentTweetId, parentTweetId != self.parentTweetId {
-                self.parentTweetId = parentTweetId
-            }
-            if let favorites = other.favorites, favorites != self.favorites { self.favorites = favorites }
-            if other.favoriteCount != self.favoriteCount { self.favoriteCount = other.favoriteCount }
-            if other.bookmarkCount != self.bookmarkCount { self.bookmarkCount = other.bookmarkCount }
-            if other.retweetCount != self.retweetCount { self.retweetCount = other.retweetCount }
-            if other.commentCount != self.commentCount { self.commentCount = other.commentCount }
-            if let attachments = other.attachments, !attachments.elementsEqual(
-                self.attachments ?? [], by: { $0.mid == $1.mid && $0.type == $1.type }
-            ) {
-                self.attachments = attachments
-            }
-            if let isPrivate = other.isPrivate, isPrivate != self.isPrivate { self.isPrivate = isPrivate }
-            if let downloadable = other.downloadable, downloadable != self.downloadable {
-                self.downloadable = downloadable
-            }
-            if other.timestamp != self.timestamp { self.timestamp = other.timestamp }
-        }
+        TweetStore.shared.update(self, with: TweetRecord(tweet: other))
     }
     
     /// Updates the tweet instance with values from a dictionary
@@ -531,31 +496,7 @@ class Tweet: @MainActor Identifiable, @MainActor Codable, ObservableObject {
             
 
             
-            // Update this instance with the new values
-            applyRenderAffectingUpdate {
-                if let content = tempTweet.content { self.content = content }
-                if let title = tempTweet.title { self.title = title }
-                if let originalTweetId = tempTweet.originalTweetId {
-                    self.originalTweetId = originalTweetId
-                }
-                if let originalAuthorId = tempTweet.originalAuthorId {
-                    self.originalAuthorId = originalAuthorId
-                }
-                if let quotedCommentAuthorId = tempTweet.quotedCommentAuthorId {
-                    self.quotedCommentAuthorId = quotedCommentAuthorId
-                }
-                if let parentTweetId = tempTweet.parentTweetId { self.parentTweetId = parentTweetId }
-                if let author = tempTweet.author { self.author = author }
-                if let favorites = tempTweet.favorites { self.favorites = favorites }
-                self.favoriteCount = tempTweet.favoriteCount
-                self.bookmarkCount = tempTweet.bookmarkCount
-                self.retweetCount = tempTweet.retweetCount
-                self.commentCount = tempTweet.commentCount
-                if let attachments = tempTweet.attachments { self.attachments = attachments }
-                if let isPrivate = tempTweet.isPrivate { self.isPrivate = isPrivate }
-                if let downloadable = tempTweet.downloadable { self.downloadable = downloadable }
-                self.timestamp = tempTweet.timestamp
-            }
+            try update(from: tempTweet)
         } catch {
             print("Error updating tweet from dictionary: \(error)")
             if let decodingError = error as? DecodingError {
@@ -648,20 +589,7 @@ class Tweet: @MainActor Identifiable, @MainActor Codable, ObservableObject {
             
 
             
-            let instance = getInstance(mid: tweet.mid, authorId: tweet.authorId, content: tweet.content,
-                             timestamp: tweet.timestamp, title: tweet.title,
-                             originalTweetId: tweet.originalTweetId, originalAuthorId: tweet.originalAuthorId, parentTweetId: tweet.parentTweetId,
-                             author: tweet.author, favorites: tweet.favorites,
-                             favoriteCount: tweet.favoriteCount ?? 0,
-                             bookmarkCount: tweet.bookmarkCount ?? 0,
-                             retweetCount: tweet.retweetCount ?? 0,
-                             commentCount: tweet.commentCount ?? 0,
-                             attachments: tweet.attachments,
-                             isPrivate: tweet.isPrivate,
-                             downloadable: tweet.downloadable,
-                             quotedCommentAuthorId: tweet.quotedCommentAuthorId)
-            TweetHeightPrewarmer.shared.prewarm(instance)
-            return instance
+            return TweetStore.shared.merge(TweetRecord(tweet: tweet), author: tweet.author)
         } catch {
             print("Error converting dictionary to Tweet: \(error)")
             if let decodingError = error as? DecodingError {

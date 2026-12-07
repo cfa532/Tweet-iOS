@@ -147,29 +147,11 @@ final class TweetStore {
         author: User? = nil,
         prewarmHeight: Bool = true
     ) -> Tweet {
-        let attachments = record.attachments?.map { $0.makeMedia(author: author) }
-        let instance = Tweet.getInstance(
-            mid: record.mid,
-            authorId: record.authorId,
-            content: record.content,
-            timestamp: record.timestamp,
-            title: record.title,
-            originalTweetId: record.originalTweetId,
-            originalAuthorId: record.originalAuthorId,
-            parentTweetId: record.parentTweetId,
-            author: author,
-            favorites: record.favorites,
-            favoriteCount: record.favoriteCount ?? 0,
-            bookmarkCount: record.bookmarkCount ?? 0,
-            retweetCount: record.retweetCount ?? 0,
-            commentCount: record.commentCount ?? 0,
-            attachments: attachments,
-            isPrivate: record.isPrivate,
-            downloadable: record.downloadable,
-            storageFormat: record.storageFormat,
-            quotedCommentAuthorId: record.quotedCommentAuthorId
-        )
-        if let readNodeURL = record.readNodeURL { instance.readNodeURL = readNodeURL }
+        let instance = Tweet.getInstance(for: record.mid)
+            ?? Tweet.getInstance(mid: record.mid, authorId: record.authorId)
+        // Author and serving route are local context, not removable tweet content.
+        if let author, instance.author !== author { instance.author = author }
+        update(instance, with: record)
         if prewarmHeight {
             TweetHeightPrewarmer.shared.prewarm(instance)
         }
@@ -181,19 +163,26 @@ final class TweetStore {
         tweet.storageFormat = record.storageFormat ?? tweet.storageFormat
         if let readNodeURL = record.readNodeURL { tweet.readNodeURL = readNodeURL }
         tweet.applyRenderAffectingUpdate {
-            if let content = record.content { tweet.content = content }
-            if let title = record.title { tweet.title = title }
-            if let parentTweetId = record.parentTweetId { tweet.parentTweetId = parentTweetId }
-            if let favorites = record.favorites { tweet.favorites = favorites }
-            tweet.favoriteCount = record.favoriteCount
-            tweet.bookmarkCount = record.bookmarkCount
-            tweet.retweetCount = record.retweetCount
-            tweet.commentCount = record.commentCount
-            if let attachments = record.attachments {
-                tweet.attachments = attachments.map { $0.makeMedia(author: tweet.author) }
+            // These are full snapshots. Missing/null content fields remove old values;
+            // only getInstance's partial placeholder updates preserve missing fields.
+            tweet.content = record.content
+            tweet.title = record.title
+            tweet.originalTweetId = record.originalTweetId
+            tweet.originalAuthorId = record.originalAuthorId
+            tweet.quotedCommentAuthorId = record.quotedCommentAuthorId
+            tweet.parentTweetId = record.parentTweetId
+            // Viewer flags may be absent when a read has no viewer context.
+            if let favorites = record.favorites, favorites != tweet.favorites { tweet.favorites = favorites }
+            if record.favoriteCount != tweet.favoriteCount { tweet.favoriteCount = record.favoriteCount }
+            if record.bookmarkCount != tweet.bookmarkCount { tweet.bookmarkCount = record.bookmarkCount }
+            if record.retweetCount != tweet.retweetCount { tweet.retweetCount = record.retweetCount }
+            if record.commentCount != tweet.commentCount { tweet.commentCount = record.commentCount }
+            // Compare the whole media value so removals and metadata edits both apply.
+            if record.attachments != tweet.attachments?.map(MediaRecord.init(media:)) {
+                tweet.attachments = record.attachments?.map { $0.makeMedia(author: tweet.author) }
             }
-            if let isPrivate = record.isPrivate { tweet.isPrivate = isPrivate }
-            if let downloadable = record.downloadable { tweet.downloadable = downloadable }
+            tweet.isPrivate = record.isPrivate
+            tweet.downloadable = record.downloadable
             tweet.timestamp = record.timestamp
         }
         return tweet
