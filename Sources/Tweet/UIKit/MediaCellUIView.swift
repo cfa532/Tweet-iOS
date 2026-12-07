@@ -376,10 +376,15 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     /// Replay button shown only after this video has naturally played to the end.
     private lazy var replayButton: UIButton = {
-        let btn = UIButton(type: .system)
+        // .custom, not .system: on Mac Catalyst, UIButton(type: .system) is
+        // bridged to an AppKit bezel button that paints its SF Symbol with
+        // the system control-text color and ignores tintColor entirely.
+        let btn = UIButton(type: .custom)
         let config = UIImage.SymbolConfiguration(pointSize: 16, weight: .semibold)
-        btn.setImage(UIImage(systemName: "play.fill", withConfiguration: config), for: .normal)
+        let image = UIImage(systemName: "play.fill", withConfiguration: config)?.withRenderingMode(.alwaysTemplate)
+        btn.setImage(image, for: .normal)
         btn.tintColor = .white.withAlphaComponent(0.78)
+        btn.imageView?.tintColor = .white.withAlphaComponent(0.78)
         btn.backgroundColor = .black.withAlphaComponent(0.34)
         btn.layer.borderWidth = 1
         btn.layer.borderColor = UIColor.white.withAlphaComponent(0.45).cgColor
@@ -399,7 +404,8 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     /// Mute button (only for single-video tweets) — 44pt touch area, 26pt visual circle
     private lazy var muteButton: UIButton = {
-        let btn = UIButton(type: .system)
+        // .custom, not .system: see replayButton's comment above.
+        let btn = UIButton(type: .custom)
         btn.tintColor = .white
         btn.backgroundColor = .clear
         btn.layer.insertSublayer(muteCircleLayer, at: 0)
@@ -4716,7 +4722,9 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private func updateMuteButtonIcon() {
         let iconName = MuteState.shared.isMuted ? "speaker.slash" : "speaker.wave.2"
         let config = UIImage.SymbolConfiguration(pointSize: 14)
-        muteButton.setImage(UIImage(systemName: iconName, withConfiguration: config), for: .normal)
+        let image = UIImage(systemName: iconName, withConfiguration: config)?.withRenderingMode(.alwaysTemplate)
+        muteButton.setImage(image, for: .normal)
+        muteButton.imageView?.tintColor = .white
     }
 
     @objc private func muteTapped() {
