@@ -63,6 +63,7 @@ struct ChatListScreen: View {
                     .listStyle(.plain)
                 }
             }
+            .background { NavigationBarShadowHider() }
             .navigationTitle(LocalizedStringKey("Chats"))
             .navigationBarTitleDisplayMode(.inline)
             .appToolbar {
@@ -402,6 +403,27 @@ struct FollowingRowForChat: View {
     }
 }
 
+// Overrides the navigation bar's hairline divider only while this screen is
+// the top of its stack, via the per-item appearance (UINavigationItem),
+// rather than the global UINavigationBar.appearance() proxy in ThemeManager.
+private struct NavigationBarShadowHider: UIViewControllerRepresentable {
+    func makeUIViewController(context: Context) -> UIViewController {
+        UIViewController()
+    }
+
+    func updateUIViewController(_ controller: UIViewController, context: Context) {
+        DispatchQueue.main.async {
+            guard let navigationBar = controller.navigationController?.navigationBar,
+                  let topItem = controller.navigationController?.topViewController?.navigationItem,
+                  let appearance = navigationBar.standardAppearance.copy() as? UINavigationBarAppearance else { return }
+            appearance.shadowColor = .clear
+            topItem.standardAppearance = appearance
+            topItem.scrollEdgeAppearance = appearance
+            topItem.compactAppearance = appearance
+        }
+    }
+}
+
 struct ChatSessionRow: View {
     let session: ChatSession
     @EnvironmentObject private var hproseInstance: HproseInstance
@@ -419,7 +441,7 @@ struct ChatSessionRow: View {
     
     var body: some View {
         NavigationLink(value: session.receiptId) {
-            HStack(alignment: .top, spacing: 12) {
+            HStack(alignment: .center, spacing: 12) {
                 // User Avatar - always show immediately from cached singleton
                 Avatar(user: user, size: 44)
                 
@@ -473,7 +495,17 @@ struct ChatSessionRow: View {
                         .frame(width: 8, height: 8)
                 }
             }
-            .padding(.vertical, 8)
+            .frame(height: 68)
+        }
+        // Zero out the system's own vertical row insets so our .frame(height:)
+        // above is the row's actual height, not height-plus-system-padding.
+        .listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+        .listRowSeparator(.hidden)
+        .overlay(alignment: .top) {
+            Rectangle()
+                .fill(Color(UIColor.separator.withAlphaComponent(0.6)))
+                .frame(height: 0.5)
+                .padding(.horizontal, 4)
         }
         .onAppear {
             // If user data is missing, fetch it in background and update the view
