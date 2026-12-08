@@ -278,8 +278,18 @@ struct ProfileTweetsSection<Header: View>: View {
             onShowToast: onShowToast
         )
         .frame(maxHeight: .infinity)
-        .onChange(of: user.mid) { _, _ in
+        .onAppear {
+            // Read ahead of the visible list while the network is idle, so paging down
+            // the profile paints from cache instead of waiting on a page fetch.
+            BackgroundTweetPrefetcher.shared.prefetchProfile(of: user)
+        }
+        .onDisappear {
+            BackgroundTweetPrefetcher.shared.stop(.profile(userId: user.mid))
+        }
+        .onChange(of: user.mid) { oldMid, _ in
             viewModel.tweets.removeAll()
+            BackgroundTweetPrefetcher.shared.stop(.profile(userId: oldMid))
+            BackgroundTweetPrefetcher.shared.prefetchProfile(of: user)
         }
         .onChange(of: pinnedTweetIds) { _, newPinnedTweetIds in
             viewModel.updatePinnedTweetIds(newPinnedTweetIds)

@@ -1820,25 +1820,74 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         return tweets
     }
 
-    /// Fetch one page of the app user's feed straight into the cache.
-    ///
-    /// Deliberately narrower than `fetchTweetFeed`. It decodes to `TweetRecord` and
-    /// writes Core Data without going through `TweetStore.merge`, so no `Tweet` or
-    /// `User` singleton is created: nothing is published into the visible feed, and
-    /// nothing survives in memory once the page is written. It also skips that
-    /// function's background author fetches — read-ahead must not fan out into more
-    /// requests.
-    ///
-    /// There is no route retry either. Nobody is waiting on this page, so a failure is
-    /// simply reported and BackgroundTweetPrefetcher backs off.
-    ///
-    /// - Returns: the number of rows the server returned, nil slots included. A page
-    ///   shorter than `pageSize` means the backend has no more entries.
+    // MARK: Cache-only page reads (BackgroundTweetPrefetcher)
+    //
+    // Each of these reads one page of a list straight into the cache, for the read-ahead
+    // in BackgroundTweetPrefetcher. They are deliberately narrower than the functions the
+    // visible lists use (fetchTweetFeed, fetchUserTweets, getUserTweetsByType): they
+    // decode to `TweetRecord` and write Core Data without going through
+    // `TweetStore.merge`, so no `Tweet` or `User` singleton is created. Nothing is
+    // published into a visible list, and nothing survives in memory once the page is
+    // written. They also skip the background author and comment-parent fetches:
+    // read-ahead must not fan out into more requests.
+    //
+    // There is no route retry either. Nobody is waiting on these pages, so a failure is
+    // simply reported and BackgroundTweetPrefetcher backs off.
+    //
+    // Each returns the number of rows the server returned, nil slots included. A page
+    // shorter than `pageSize` means the backend has no more entries.
+
+    /// One page of the app user's following feed (`get_tweet_feed`).
     func cacheMainFeedPage(pageNumber: UInt, pageSize: UInt) async throws -> Int {
         let (appUserMid, appUserBaseUrl) = await MainActor.run {
             (self.appUser.mid, self.appUser.baseUrl)
         }
-        guard let baseUrl = appUserBaseUrl else {
+        let feedKey = TweetCacheManager.mainFeedCacheKey(appUserId: appUserMid)
+        return try await cacheTweetListPage(
+            entry: "get_tweet_feed",
+            userId: appUserMid,
+            appUserId: appUserMid,
+            baseUrl: appUserBaseUrl,
+            pageNumber: pageNumber,
+            pageSize: pageSize
+        ) { record in
+            // fetchTweetFeed's rule: the feed never carries private tweets.
+            record.isPrivate == true ? nil : feedKey
+        }
+    }
+
+    /// One page of a user's own tweets (`get_tweets_by_user`), filed as fetchUserTweets
+    /// files them: under the author, which is the key the profile list reads.
+    ///
+    /// - Parameter readNodeURL: the user's live read route (`User.baseUrl`), the same
+    ///   node fetchUserTweets reads.
+    func cacheUserTweetsPage(userId: String, readNodeURL: URL?, pageNumber: UInt, pageSize: UInt) async throws -> Int {
+        let appUserMid = await MainActor.run { self.appUser.mid }
+        return try await cacheTweetListPage(
+            entry: "get_tweets_by_user",
+            userId: userId,
+            appUserId: appUserMid,
+            baseUrl: readNodeURL,
+            pageNumber: pageNumber,
+            pageSize: pageSize
+        ) { record in
+            // fetchUserTweets' rule: a private tweet is shown only to its author.
+            record.isPrivate == true && record.authorId != appUserMid ? nil : record.authorId
+        }
+    }
+
+    /// The `{tweets, originalTweets}` page shared by get_tweet_feed and get_tweets_by_user.
+    /// `cacheKey` says which list a tweet belongs to, or nil to leave it out.
+    private func cacheTweetListPage(
+        entry: String,
+        userId: String,
+        appUserId: String,
+        baseUrl: URL?,
+        pageNumber: UInt,
+        pageSize: UInt,
+        cacheKey: (TweetRecord) -> String?
+    ) async throws -> Int {
+        guard let baseUrl else {
             throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Client not initialized", comment: "Client initialization error")])
         }
 
@@ -1847,40 +1896,111 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             "aid": appId,
             "ver": "last",
             "version": "v2",
-            "userid": appUserMid,
+            "userid": userId,
             "pn": pageNumber,
             "ps": pageSize,
-            "appuserid": appUserMid,
+            "appuserid": appUserId,
         ] as [String: Any]
 
         // Background QoS marks this as read-ahead: it is excluded from
         // HproseTransport.foregroundInFlightCount, which the prefetcher waits on.
         let (rawResponse, responseClient) = await invokeRunMAppWithSource(
-            using: client, entry: "get_tweet_feed", params: params, priority: .background)
+            using: client, entry: entry, params: params, priority: .background)
         guard let response = try Self.unwrapV2Response(rawResponse) as? [String: Any] else {
-            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response format from server in cacheMainFeedPage"])
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response format from server in \(entry) read-ahead"])
         }
 
         let tweetsData = response["tweets"] as? [[String: Any]?] ?? []
         let originalTweetsData = response["originalTweets"] as? [[String: Any]?] ?? []
         let cache = TweetCacheManager.shared
-        let feedKey = TweetCacheManager.mainFeedCacheKey(appUserId: appUserMid)
+        let readNodeURL = Self.tweetReadNodeURL(responseClient)
 
-        // Originals are filed under their own author, as fetchTweetFeed files them, so a
-        // retweet read from cache can find the tweet it embeds.
+        // Originals are filed under their own author, as the visible lists file them, so
+        // a retweet read from cache can find the tweet it embeds.
         for dict in originalTweetsData.compactMap({ $0 }) {
-            guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: Self.tweetReadNodeURL(responseClient)) else { continue }
+            guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: readNodeURL) else { continue }
             cache.saveTweetRecord(record, userId: record.authorId)
         }
 
         for dict in tweetsData.compactMap({ $0 }) {
-            guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: Self.tweetReadNodeURL(responseClient)) else { continue }
-            // fetchTweetFeed's rule: the feed never carries private tweets.
-            if record.isPrivate == true { continue }
-            cache.saveTweetRecord(record, userId: feedKey)
+            guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: readNodeURL),
+                  let key = cacheKey(record) else { continue }
+            cache.saveTweetRecord(record, userId: key)
         }
 
         return tweetsData.count
+    }
+
+    /// One page of a user's bookmark or favorite list (`get_user_meta`), filed exactly as
+    /// getUserTweetsByType files it: the page's rank range is cleared, then each row is
+    /// stored at its absolute rank so cached pages keep the server's order.
+    ///
+    /// Two things getUserTweetsByType does are left out. A "saved tweet unavailable" item
+    /// is skipped: it is an in-memory placeholder there and is never cached. A saved
+    /// comment's parent is not fetched; the visible list reads it when the page is read
+    /// from the server.
+    ///
+    /// - Parameter accessRoute: the user's access route, the node getUserTweetsByType reads.
+    func cacheSavedListPage(
+        userId: String,
+        accessRoute: URL?,
+        type: UserContentType,
+        pageNumber: UInt,
+        pageSize: UInt
+    ) async throws -> Int {
+        guard type == .BOOKMARKS || type == .FAVORITES else {
+            preconditionFailure("cacheSavedListPage reads bookmark and favorite lists only, not \(type)")
+        }
+        guard let accessRoute else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Client not initialized", comment: "Client initialization error")])
+        }
+        let appUserMid = await MainActor.run { self.appUser.mid }
+
+        let client = clientPool.getClientByUrl(for: accessRoute.absoluteString, timeout: 15)
+        let params = [
+            "aid": appId,
+            "ver": "last",
+            "version": "v2",
+            "userid": userId,
+            "type": type.rawValue,
+            "pn": pageNumber,
+            "ps": pageSize,
+            "appuserid": appUserMid
+        ] as [String: Any]
+
+        let (rawResponse, responseClient) = await invokeRunMAppWithSource(
+            using: client, entry: "get_user_meta", params: params, priority: .background)
+        guard let items = try Self.unwrapV2Response(rawResponse) as? [Any] else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "Invalid response format from server in get_user_meta read-ahead"])
+        }
+
+        let cache = TweetCacheManager.shared
+        let cacheKey = type == .BOOKMARKS
+            ? TweetCacheManager.bookmarkCacheKey(userId: userId)
+            : TweetCacheManager.favoriteCacheKey(userId: userId)
+        // The response is authoritative for this ranked page, as in getUserTweetsByType.
+        await cache.clearSavedListCachePage(cacheKey: cacheKey, page: pageNumber, pageSize: pageSize)
+
+        let readNodeURL = Self.tweetReadNodeURL(responseClient)
+        for (index, item) in items.enumerated() {
+            guard let dict = item as? [String: Any],
+                  dict["savedTweetUnavailable"] as? Bool != true,
+                  var record = try? TweetRecord.fromDictionary(dict, readNodeURL: readNodeURL) else { continue }
+            // getUserTweetsByType's rule: membership in the app user's own list is
+            // authoritative even when the access-node copy has stale viewer flags.
+            // favorites holds [isFavorite, isBookmarked, ...], as Tweet reads it.
+            if userId == appUserMid {
+                if record.favorites == nil { record.favorites = [false, false, false] }
+                record.favorites?[type == .BOOKMARKS ? 1 : 0] = true
+            }
+            cache.saveTweetRecord(
+                record,
+                userId: cacheKey,
+                timeCached: TweetCacheManager.savedListCacheTime(page: pageNumber, index: index, pageSize: pageSize)
+            )
+        }
+
+        return items.count
     }
 
     

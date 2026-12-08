@@ -542,6 +542,17 @@ struct TweetListDestinationView: View {
             onShowLogin: onShowLogin,
             onShowToast: onShowToast
         )
+        .onAppear {
+            // Read ahead of the visible list while the network is idle.
+            BackgroundTweetPrefetcher.shared.prefetchSavedList(of: targetUser, type: savedListType)
+        }
+        .onDisappear {
+            BackgroundTweetPrefetcher.shared.stop(.savedList(userId: destination.userId, type: savedListType))
+        }
+    }
+
+    private var savedListType: UserContentType {
+        destination.listType == .BOOKMARKS ? .BOOKMARKS : .FAVORITES
     }
     
     private func listTitle(isAppUser: Bool) -> String {
