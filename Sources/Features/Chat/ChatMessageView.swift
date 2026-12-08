@@ -862,6 +862,17 @@ struct ChatImageThumbnail: View {
 
 // MARK: - Chat Video Container
 
+private final class ChatVideoHostingController: UIHostingController<MediaBrowserView> {
+    var onDismiss: (() -> Void)?
+
+    override func viewDidDisappear(_ animated: Bool) {
+        super.viewDidDisappear(animated)
+        guard isBeingDismissed else { return }
+        onDismiss?()
+        onDismiss = nil
+    }
+}
+
 struct ChatVideoContainer: View {
     let messageId: String
     let width: CGFloat
@@ -873,10 +884,8 @@ struct ChatVideoContainer: View {
     let receiptId: String
 
     @State private var player: AVPlayer?
-    @State private var showFullScreen = false
     @State private var isPlaying = false
     @State private var isLoading = true
-    @State private var wasPlayingBeforeFullscreen = false
     @State private var videoCompletionObserver: NSObjectProtocol?
     @State private var cancellables = Set<AnyCancellable>()
     @ObservedObject private var muteState = MuteState.shared
@@ -1043,29 +1052,15 @@ struct ChatVideoContainer: View {
             isPlaying = false
             isLoading = false
         }
-        .appFullScreenCover(isPresented: $showFullScreen, onDismiss: {
-            if let player, wasPlayingBeforeFullscreen {
-                player.play()
-                isPlaying = true
-                isLoading = player.timeControlStatus != .playing
-            }
-            wasPlayingBeforeFullscreen = false
-        }) {
-            // Create a temporary tweet-like structure for the video
-            let tempTweet = createFullScreenVideoTweet()
-
-            MediaBrowserView(
-                tweet: tempTweet,
-                initialIndex: 0
-            )
-        }
     }
     
     // MARK: - Helper Functions
 
     private func openFullscreen() {
+        guard let presenter = UIApplication.shared.topMostViewController else { return }
         saveVideoPositionForFullscreen()
 
+        let wasPlayingBeforeFullscreen: Bool
         if let player {
             wasPlayingBeforeFullscreen = isPlaying ||
                 player.rate > 0 ||
@@ -1078,7 +1073,26 @@ struct ChatVideoContainer: View {
         } else {
             wasPlayingBeforeFullscreen = false
         }
-        showFullScreen = true
+        // An over-fullscreen presentation keeps the chat mounted. Suspend its
+        // autoplay session explicitly so row relayout cannot restart inline video.
+        ChatVideoManager.shared.setChatVisibility(receiptId: receiptId, isVisible: false)
+
+        // Match tweet video presentation: the controller owns fullscreen playback
+        // independently of the lazy chat row, which can disappear during rotation.
+        let browser = MediaBrowserView(tweet: createFullScreenVideoTweet(), initialIndex: 0)
+        let controller = ChatVideoHostingController(rootView: browser)
+        controller.view.backgroundColor = .clear
+        controller.modalPresentationStyle = .overFullScreen
+        controller.modalTransitionStyle = .crossDissolve
+        controller.onDismiss = {
+            ChatVideoManager.shared.setChatVisibility(receiptId: receiptId, isVisible: true)
+            if let player, wasPlayingBeforeFullscreen {
+                player.play()
+                isPlaying = true
+                isLoading = player.timeControlStatus != .playing
+            }
+        }
+        presenter.present(controller, animated: true)
     }
 
     private func saveVideoPositionForFullscreen() {
