@@ -187,6 +187,9 @@ public class LocalHTTPServer: @unchecked Sendable {
 
     // Connection pool for efficient HTTP requests
     private var _connectionPool: URLSession?
+    /// Longest an upstream download may take. A segment is downloaded in full before the
+    /// proxy sends its first byte, so local clients must wait at least this long.
+    private static let upstreamResourceTimeout: TimeInterval = 300
     private let connectionPoolLock = NSLock()
 
     // Network failure tracking for emergency cleanup
@@ -209,7 +212,7 @@ public class LocalHTTPServer: @unchecked Sendable {
         // Connection pool settings for high load scenarios
         config.httpMaximumConnectionsPerHost = 20  // Increased for better concurrent request handling
         config.timeoutIntervalForRequest = 90     // 90 seconds per request (slow network!)
-        config.timeoutIntervalForResource = 300   // 5 minutes total
+        config.timeoutIntervalForResource = Self.upstreamResourceTimeout
         
         // Enable HTTP pipelining for better throughput
         config.httpShouldUsePipelining = true
@@ -1003,7 +1006,10 @@ public class LocalHTTPServer: @unchecked Sendable {
         for segment in Self.playlistURIs(in: playlist.text, relativeTo: playlist.url) {
             guard !Task.isCancelled, buffered < seconds else { break }
             var request = URLRequest(url: segment.url)
-            request.timeoutInterval = 30
+            // The proxy sends nothing until the whole segment is downloaded (often 10 MB),
+            // after up to 5s waiting for a preload slot. A shorter timeout gives up while
+            // the download is still running.
+            request.timeoutInterval = Self.upstreamResourceTimeout + 10
             guard let (_, response) = try? await URLSession.shared.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { break }
             buffered += segment.duration ?? seconds
