@@ -418,7 +418,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private lazy var timerLabel: UILabel = {
         let label = UILabel()
         label.font = .monospacedSystemFont(ofSize: 14, weight: .medium)
-        label.textColor = .white.withAlphaComponent(0.6)
+        label.textColor = .white.withAlphaComponent(0.5)
         label.textAlignment = .center
         label.backgroundColor = UIColor.black.withAlphaComponent(0.4)
         label.layer.cornerRadius = 13
