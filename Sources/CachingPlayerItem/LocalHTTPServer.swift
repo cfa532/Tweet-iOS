@@ -970,6 +970,74 @@ public class LocalHTTPServer: @unchecked Sendable {
         return localhostURL
     }
 
+    /// Caches the playlists and roughly the first `seconds` of segments of an HLS video
+    /// without creating a player, by requesting them through this proxy exactly as
+    /// AVPlayer would. Off-screen media get preload priority here, so these downloads
+    /// yield to the primary and visible videos. Only the variant AVPlayer starts with
+    /// (the first one listed in the master playlist) is fetched.
+    public func prefetchHLSHead(videoURL: URL, mediaID: String, seconds: Double) async {
+        guard await ensureReadyForPlaybackAsync(reason: "HLS head prefetch \(shortMID(mediaID))") else { return }
+
+        // Same targets the player resolves: a direct .m3u8, else master.m3u8, then playlist.m3u8.
+        let candidates = videoURL.pathExtension.lowercased() == "m3u8"
+            ? [videoURL]
+            : [videoURL.appendingPathComponent("master.m3u8"), videoURL.appendingPathComponent("playlist.m3u8")]
+        var playlist: (url: URL, text: String)?
+        for candidate in candidates where !Task.isCancelled {
+            let localURL = registerAndGetURL(for: mediaID, realURL: candidate)
+            if let text = await fetchLocalPlaylist(localURL) {
+                playlist = (localURL, text)
+                break
+            }
+        }
+        guard var playlist else { return }
+
+        // A master playlist: follow its first variant.
+        if playlist.text.contains("#EXT-X-STREAM-INF") {
+            guard let variantURL = Self.playlistURIs(in: playlist.text, relativeTo: playlist.url).first?.url,
+                  let text = await fetchLocalPlaylist(variantURL) else { return }
+            playlist = (variantURL, text)
+        }
+
+        var buffered: Double = 0
+        for segment in Self.playlistURIs(in: playlist.text, relativeTo: playlist.url) {
+            guard !Task.isCancelled, buffered < seconds else { break }
+            var request = URLRequest(url: segment.url)
+            request.timeoutInterval = 30
+            guard let (_, response) = try? await URLSession.shared.data(for: request),
+                  (response as? HTTPURLResponse)?.statusCode == 200 else { break }
+            buffered += segment.duration ?? seconds
+        }
+        print("📼 [HEAD PREFETCH] \(shortMID(mediaID)) HLS \(String(format: "%.1f", buffered))s of segments ready")
+    }
+
+    private func fetchLocalPlaylist(_ url: URL) async -> String? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 15
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse)?.statusCode == 200,
+              let text = String(data: data, encoding: .utf8),
+              text.contains("#EXTM3U") else { return nil }
+        return text
+    }
+
+    /// URI lines of a playlist, in order, with the duration from the #EXTINF before each.
+    private static func playlistURIs(in text: String, relativeTo base: URL) -> [(url: URL, duration: Double?)] {
+        var result: [(url: URL, duration: Double?)] = []
+        var pendingDuration: Double?
+        for rawLine in text.split(whereSeparator: \.isNewline) {
+            let line = rawLine.trimmingCharacters(in: .whitespaces)
+            if line.hasPrefix("#EXTINF:") {
+                pendingDuration = Double(line.dropFirst(8).prefix { $0 != "," })
+            } else if !line.isEmpty, !line.hasPrefix("#"),
+                      let url = URL(string: line, relativeTo: base)?.absoluteURL {
+                result.append((url, pendingDuration))
+                pendingDuration = nil
+            }
+        }
+        return result
+    }
+
     public func getLocalURL(for mediaID: String) -> URL? {
         return URL(string: "http://localhost:\(port)/media/\(mediaID)/")
     }

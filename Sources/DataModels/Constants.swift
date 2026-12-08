@@ -38,9 +38,16 @@ enum FeedPlaybackTuning {
     static let directionalVideoPreloadCount = 1
     /// Cover-image-only preloads (AVAssetImageGenerator) beyond the player-preloaded video.
     static let directionalVideoCoverPreloadCount = 3
+    /// Rows ahead whose disk-cached images are promoted to memory while the list moves.
     static let directionalImagePreloadRowCount = 2
-    static let oppositeStopImagePreloadRowCount = 1
     static let maxDirectionalImagePreloadsInFlight = 4
+    /// Idle preload: once the list rests and on-screen media has loaded, every loaded
+    /// row below the viewport is preloaded, then this many rows above it (one feed page).
+    static let idleBackwardMediaPreloadRowCount = 10
+    /// Idle preload downloads at most this many media files at a time.
+    static let idleMediaPreloadConcurrency = 2
+    /// Seconds of each off-screen video the idle preload caches on disk (no player).
+    static let idleVideoPrefetchSeconds: Double = 4
     static let directionalVideoPreloadRefreshInterval: CFTimeInterval = 0.35
 
     // Scroll visibility

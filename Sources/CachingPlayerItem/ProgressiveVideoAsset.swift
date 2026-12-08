@@ -360,6 +360,88 @@ final class ProgressiveResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     }
 }
 
+/// Caches roughly the first `seconds` of a progressive video into its range cache
+/// without creating a player, so playback of an off-screen video starts from disk
+/// when its row scrolls in. Used by the feed's idle media preload.
+enum ProgressiveHeadPrefetch {
+    static func run(remoteURL: URL, mediaID: String, seconds: Double) async {
+        let cache = ProgressiveRangeCache(mediaID: mediaID)
+        guard !Task.isCancelled, (try? cache.snapshot())?.isComplete != true,
+              let duration = await loadDuration(remoteURL: remoteURL, mediaID: mediaID),
+              // The total is stored only from a 206 reply, so the node serves ranges.
+              let snapshot = try? cache.snapshot(), let total = snapshot.total, total > 0 else { return }
+
+        // Average bitrate is a good enough estimate of where `seconds` ends.
+        let headEnd = min(total, Int64(Double(total) * min(1, seconds / duration)))
+        let gaps = snapshot.gaps(in: 0..<headEnd)
+        guard !gaps.isEmpty else { return }
+
+        let pool = NodePoolRegistry.shared.pool(for: NodePoolRegistry.nodeHost(from: remoteURL))
+        var fetched = 0
+        for gap in gaps {
+            guard let lease = await acquireSlot(pool: pool, mediaID: mediaID) else { break }
+            let data = await fetch(remoteURL, range: gap)
+            await pool.releaseSlot(lease)
+            guard let data else { break }
+            await write(data, at: gap.lowerBound, to: cache)
+            fetched += data.count
+        }
+        print("📼 [HEAD PREFETCH] \(mediaID.prefix(8)) cached \(fetched / 1024) KB toward the first \(Int(seconds))s (\(headEnd / 1024) KB of \(total / 1024) KB)")
+    }
+
+    /// The moov atom is normally already in the range cache (the cover preload read it),
+    /// so this costs no network.
+    private static func loadDuration(remoteURL: URL, mediaID: String) async -> Double? {
+        guard let asset = try? ProgressiveVideoAsset(remoteURL: remoteURL, mediaID: mediaID) else { return nil }
+        let duration = await withTaskCancellationHandler {
+            try? await asset.load(.duration)
+        } onCancel: {
+            asset.cancelLoading()
+        }
+        guard let seconds = duration?.seconds, seconds.isFinite, seconds > 0 else { return nil }
+        return seconds
+    }
+
+    /// Same slot policy as ProgressiveResourceLoader: off-screen media get preload slots,
+    /// which the node pool withholds while the primary or visible videos need bandwidth.
+    private static func acquireSlot(pool: NodeConnectionPool, mediaID: String) async -> NodeSlotLease? {
+        while !Task.isCancelled {
+            let priority = LocalHTTPServer.shared.downloadPriority(for: mediaID)
+            if let lease = await pool.acquireSlot(mediaID: mediaID, priority: priority, primarySlotCap: 2) {
+                return lease
+            }
+            try? await Task.sleep(nanoseconds: 250_000_000)
+        }
+        return nil
+    }
+
+    private static func fetch(_ url: URL, range: Range<Int64>) async -> Data? {
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 30
+        request.setValue("bytes=\(range.lowerBound)-\(range.upperBound - 1)", forHTTPHeaderField: "Range")
+        request.setValue("identity", forHTTPHeaderField: "Accept-Encoding")
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              let http = response as? HTTPURLResponse, http.statusCode == 206,
+              let header = http.value(forHTTPHeaderField: "Content-Range"),
+              header.hasPrefix("bytes \(range.lowerBound)-"),
+              !data.isEmpty, Int64(data.count) <= range.count64 else { return nil }
+        return data
+    }
+
+    /// All range-cache writers run on ProgressiveResourceLoader.queue.
+    private static func write(_ data: Data, at offset: Int64, to cache: ProgressiveRangeCache) async {
+        await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
+            ProgressiveResourceLoader.queue.async {
+                if let batch = cache.beginBatch(at: offset) {
+                    cache.append(data, at: offset, to: batch)
+                    cache.close(batch)
+                }
+                continuation.resume()
+            }
+        }
+    }
+}
+
 /// Indexed byte coverage is authoritative: a sparse file's length says nothing
 /// about its holes. All writers run on ProgressiveResourceLoader.queue. Readers
 /// outside that queue see an atomic index containing only finished disk writes.

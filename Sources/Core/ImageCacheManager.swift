@@ -616,6 +616,19 @@ class ImageCacheManager: @unchecked Sendable {
         return image
     }
     
+    /// Whether the feed-size image is cached in memory or on disk. Only checks that the
+    /// disk file exists — nothing is read or decoded — but that is still disk I/O, so
+    /// call it off the main thread.
+    func hasCachedImage(forMid mid: String) -> Bool {
+        guard !mid.isEmpty else { return false }
+        let cacheKey = "\(mid)_compressed"
+        if recentImageFromMemory(forKey: cacheKey) != nil
+            || cache.object(forKey: cacheKey as NSString) != nil {
+            return true
+        }
+        return fileManager.fileExists(atPath: getCompressedCacheFileURL(for: mid).path)
+    }
+
     /// Get cached compressed image by mid alone (for when baseUrl is not yet available)
     /// ⚠️ WARNING: This method performs synchronous disk I/O - only use in async contexts
     func getCachedCompressedImage(forMid mid: String) -> UIImage? {

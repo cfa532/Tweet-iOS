@@ -2167,6 +2167,11 @@ class SharedAssetCache: ObservableObject {
         preloadTasks[cacheKey] = task
     }
 
+    /// Whether a poster/asset preload is still running for this media.
+    func hasPreloadTask(for mediaID: String) -> Bool {
+        preloadTasks[mediaID] != nil
+    }
+
     /// Preload only enough media state to produce a poster frame.
     /// This intentionally avoids creating/warming an AVPlayer so near-viewport work
     /// cannot compete with scrolling or foreground gestures. When allowNetwork is false,
