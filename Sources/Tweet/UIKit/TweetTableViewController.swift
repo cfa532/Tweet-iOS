@@ -4039,7 +4039,11 @@ class TweetTableViewController: UITableViewController {
             guard tableView.window != nil, videoCoordinator.isFeedScrollIdle else { return false }
             // canRunDirectionalPreloads: feed visible, no overlay, and the autoplay primary
             // (if any) is actually playing rather than buffering.
+            // hasSpareBandwidth: the primary and visible videos are buffered far enough
+            // ahead. Video preloads already wait on this inside the node slot pool; image
+            // downloads bypass that pool, so the pass checks it for every item.
             if videoCoordinator.canRunDirectionalPreloads(),
+               NodePoolRegistry.shared.hasSpareBandwidth(),
                !MemoryCapManager.shared.isAboveDuplicateBlockThreshold,
                !isOnScreenImageStillLoading() {
                 return true
