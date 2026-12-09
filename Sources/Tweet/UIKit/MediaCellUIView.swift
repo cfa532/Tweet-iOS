@@ -3040,6 +3040,30 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         return Int(bucket)
     }
 
+    /// With automaticallyWaitsToMinimizeStalling on, AVPlayer holds a started video until it
+    /// predicts uninterrupted playback at the rate data has been arriving. From a slow node
+    /// that kept the feed on a spinner with 8s+ of video buffered until the progress
+    /// watchdog rebuilt the player, while fullscreen (which starts on a buffer threshold)
+    /// played the same cached data at once. Start on fullscreen's threshold instead.
+    /// The setting itself stays on, so a real buffer drain still waits for data.
+    private func playBufferedVideoHeldToMinimizeStalls(_ player: AVPlayer) {
+        guard coordinatorWantsToPlay,
+              canDriveForegroundPlayback,
+              !fullscreenOverlayOwnsCurrentVideo,
+              player.timeControlStatus == .waitingToPlayAtSpecifiedRate,
+              player.reasonForWaitingToPlay == .toMinimizeStalls,
+              let item = player.currentItem,
+              item.status == .readyToPlay else { return }
+        // Only video buffered contiguously from the playhead can be played.
+        let now = seconds(from: player.currentTime())
+        guard let ahead = item.loadedTimeRanges.map({ $0.timeRangeValue })
+                .first(where: { seconds(from: $0.start) <= now && now <= seconds(from: $0.end) })
+                .map({ seconds(from: $0.end) - now }),
+              ahead >= fullscreenRequiredBufferAhead(for: item, player: player) else { return }
+        logVerbose("▶️ starting on \(String(format: "%.1f", ahead))s buffered instead of waiting to minimize stalls")
+        player.playImmediately(atRate: 1.0)
+    }
+
     /// Keep loading presentation and slow-load observation alive while AVPlayer
     /// is waiting. Do not issue extra play/seek commands here; AVPlayer owns buffering.
     private func monitorPlaybackIfWaiting(_ player: AVPlayer, reason: String) {
@@ -4229,6 +4253,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                 self.captureMissingVideoCoverIfPossible(for: player, reason: "loadedTimeRanges")
                 self.removeVideoCoverIfLoadedAndDisplayable(player, reason: "loadedTimeRanges")
                 self.publishMediaBufferHealthIfNeeded(for: player)
+                self.playBufferedVideoHeldToMinimizeStalls(player)
             }
         }
 

@@ -102,7 +102,9 @@ private func feedStyleRequiredBufferAhead(for item: AVPlayerItem, player: AVPlay
     return isStartup ? 2.0 : 2.5
 }
 
-private func fullscreenRequiredBufferAhead(for item: AVPlayerItem, player: AVPlayer) -> Double {
+/// How much buffered video is enough to start playing. Also used by the feed cell
+/// (MediaCellUIView), so a feed video starts on the same buffer that fullscreen does.
+func fullscreenRequiredBufferAhead(for item: AVPlayerItem, player: AVPlayer) -> Double {
     let currentSeconds = CMTimeGetSeconds(player.currentTime())
     let isStartup = currentSeconds.isFinite && currentSeconds < 1.0
     if isStartup {
