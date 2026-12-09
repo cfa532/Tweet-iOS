@@ -941,14 +941,9 @@ struct ChatVideoContainer: View {
                 if isLoading {
                     Color.black.opacity(0.5)
                         .overlay(
-                            VStack(spacing: 12) {
-                                ProgressView()
-                                    .progressViewStyle(CircularProgressViewStyle(tint: .white))
-                                    .scaleEffect(1.5)
-                                Text("Loading video...")
-                                    .font(.caption)
-                                    .foregroundColor(.white)
-                            }
+                            ProgressView()
+                                .progressViewStyle(CircularProgressViewStyle(tint: .white))
+                                .scaleEffect(1.5)
                         )
                 }
             } else {
@@ -956,14 +951,9 @@ struct ChatVideoContainer: View {
                     .fill(Color(.systemGray5))
                     .frame(width: width, height: gridHeight)
                     .overlay(
-                        VStack(spacing: 12) {
-                            ProgressView()
-                                .progressViewStyle(CircularProgressViewStyle(tint: .gray))
-                                .scaleEffect(1.5)
-                            Text("Loading video...")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .gray))
+                            .scaleEffect(1.5)
                     )
             }
 
@@ -1018,9 +1008,15 @@ struct ChatVideoContainer: View {
                 .stroke(Color.gray.opacity(0.3), lineWidth: 0.5)
         )
         .onAppear {
+            // Both HLS and progressive downloads use this visibility to bypass
+            // background-preload gating, just like visible tweet video cells.
+            LocalHTTPServer.shared.markMediaVisible(attachment.mid)
             if player == nil {
                 loadVideoPlayer(reason: "onAppear", delayNanoseconds: 150_000_000)
             }
+        }
+        .onDisappear {
+            LocalHTTPServer.shared.markMediaNotVisible(attachment.mid)
         }
         .onChange(of: baseUrl) { _, newBaseUrl in
             // Reload video player when sender's baseUrl becomes available.
