@@ -2829,10 +2829,15 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         return seconds(from: decodedTime) + 0.25 >= lastPlaybackRequestPositionSeconds
     }
 
+    /// How long a decoded frame keeps counting as moving video. A buffering wait shorter
+    /// than this never shows the stall spinner; a longer one shows it when this lapses
+    /// (see scheduleStallSpinnerRecheck).
+    private static let recentDecodedFrameWindow: TimeInterval = 1.0
+
     /// A video is visually ready once playback has started and either the layer is
     /// display-ready or the video output has observed a recent decoded frame.
     private func isVisibleVideoFrameReady(_ player: AVPlayer) -> Bool {
-        let hasRecentDecodedFrame = hasRecentDecodedPlayback(for: player, maxAge: 1.0)
+        let hasRecentDecodedFrame = hasRecentDecodedPlayback(for: player, maxAge: Self.recentDecodedFrameWindow)
         guard videoPlayerView.isLayerReadyForDisplay || hasRecentDecodedFrame else { return false }
         guard player.timeControlStatus == .playing || hasRecentDecodedFrame else { return false }
 
@@ -3046,8 +3051,27 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
         applyAVPlayerBufferDefaults(to: player)
         updateLoadingSpinnerForPlayback(player)
+        scheduleStallSpinnerRecheck(for: player)
         publishMediaBufferHealthIfNeeded(for: player)
         schedulePlaybackProgressWatchdog(for: player, reason: reason)
+    }
+
+    /// A stall in mid-playback begins while the last decoded frame is only milliseconds
+    /// old, so isVisibleVideoFrameReady still reports moving video and the spinner stays
+    /// hidden. While AVPlayer sits in `.waitingToPlayAtSpecifiedRate` no KVO and no
+    /// periodic time callback fires, so the spinner used to wait for the 4 s progress
+    /// watchdog. Re-check once the recent-frame window has lapsed. This reuses the
+    /// delayed-spinner task, so playback resuming (updateLoadingSpinnerForPlayback) and
+    /// cell cleanup cancel it the same way they cancel the startup debounce.
+    private func scheduleStallSpinnerRecheck(for player: AVPlayer) {
+        guard !loadingSpinner.isAnimating, delayedPrimarySpinnerTask == nil else { return }
+        delayedPrimarySpinnerTask = Task { @MainActor [weak self, player] in
+            try? await Task.sleep(nanoseconds: UInt64(Self.recentDecodedFrameWindow * 1_000_000_000))
+            guard let self, !Task.isCancelled else { return }
+            self.delayedPrimarySpinnerTask = nil
+            guard self.player === player else { return }
+            self.updateLoadingSpinnerForPlayback(player)
+        }
     }
 
     /// Startup watching keeps UI feedback alive and lets the progress watchdog
@@ -4242,8 +4266,13 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                     // earlier .playing callback that may have fired while still unknown.
                     // Keep the spinner until the playback clock advances; AVPlayer can
                     // report .playing while the visible frame is still frozen.
+                    // "Started" means play() was issued (rate != 0), which includes a
+                    // player still buffering in .waitingToPlay. A start issued while the
+                    // item was .unknown cannot apply its resume seek (that needs
+                    // readyToPlay), so this is where a rebuilt player's recovery position
+                    // is restored; testing only .playing restarted it from 0:00.
                     if let player = self.player,
-                       player.timeControlStatus == .playing,
+                       player.rate != 0,
                        (self.videoCellState == .playing || self.videoCellState == .playerReady) {
                         if self.playPlayerWithResumeIfNeeded(player, reason: "statusKVO-readyAlreadyPlaying", afterPlay: { [weak self] player in
                             guard let self else { return }
