@@ -3315,11 +3315,19 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             let canRebuildReadyStuck = status == .readyToPlay
                 && bufferedAhead >= readyRebuildBufferThreshold
                 && !isVisibleVideoFrameReady(player)
+            // When a segment takes longer than its own duration to arrive, AVPlayer logs
+            // -12889 and drops to another variant. Once every variant has timed out
+            // (-15628) it stops requesting segments for good, yet the item stays
+            // readyToPlay and waiting, with a frame on screen and no error. play() does not
+            // revive it, so the checks above (buffer ahead, no frame) never fired and the
+            // feed spun forever while the segments finished caching. With no segment
+            // download in flight, nothing will ever reach this item: rebuild it.
+            let canRebuildAbandonedHLS = mediaType == .hls_video && status == .readyToPlay
             let rebuildDelay = hasDecodedPlaybackHistory
                 ? Self.watchdogSlowRebuildDelay
                 : (hasBufferedMediaAhead ? Self.watchdogFastRebuildDelay : Self.watchdogSlowRebuildDelay)
             if stalledFor >= rebuildDelay,
-               canRebuildUnknown || canRebuildReadyStuck {
+               canRebuildUnknown || canRebuildReadyStuck || canRebuildAbandonedHLS {
                 let mediaLabel = mediaType == .video ? "progressive" : "HLS"
                 print("\(logPrefix) 🔄 watchdog recovery (\(reason)): rebuilding stuck \(mediaLabel) player, pos=\(String(format: "%.1f", currentSeconds))s, buffered=\(String(format: "%.1f", bufferedAhead))s, stalled=\(String(format: "%.1f", stalledFor))s, itemStatus=\(status?.rawValue ?? -1), timeControl=\(player.timeControlStatus.rawValue), decodedHistory=\(hasDecodedPlaybackHistory)")
                 return rebuildCurrentFeedPlayerFromProxyCache(
