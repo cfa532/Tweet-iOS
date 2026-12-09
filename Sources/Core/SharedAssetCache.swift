@@ -2167,17 +2167,13 @@ class SharedAssetCache: ObservableObject {
         preloadTasks[cacheKey] = task
     }
 
-    /// Whether a poster/asset preload is still running for this media.
-    func hasPreloadTask(for mediaID: String) -> Bool {
-        preloadTasks[mediaID] != nil
-    }
-
     /// Preload only enough media state to produce a poster frame.
     /// This intentionally avoids creating/warming an AVPlayer so near-viewport work
     /// cannot compete with scrolling or foreground gestures. When allowNetwork is false,
     /// only already safe cached state is used; no asset load task is joined or started.
-    func preloadPoster(for url: URL, mediaID explicitMediaID: String? = nil, tweetId: String? = nil, mediaType: MediaType? = nil, allowNetwork: Bool = true) {
-        guard let mediaID = explicitMediaID ?? extractMediaID(from: url) else { return }
+    @discardableResult
+    func preloadPoster(for url: URL, mediaID explicitMediaID: String? = nil, tweetId: String? = nil, mediaType: MediaType? = nil, allowNetwork: Bool = true) -> Task<Void, Never>? {
+        guard let mediaID = explicitMediaID ?? extractMediaID(from: url) else { return nil }
         let cacheKey = mediaID
 
         // AVAssetImageGenerator does not support HTTP Live Streaming assets: it fails
@@ -2186,16 +2182,20 @@ class SharedAssetCache: ObservableObject {
         // HLS covers come from a decoded player frame instead (preloadPlayer and the
         // cell's own player).
         let isHLSVideo = mediaType.map { $0 == .hls_video } ?? url.absoluteString.hasSuffix(".m3u8")
-        guard !isHLSVideo else { return }
+        guard !isHLSVideo else { return nil }
 
-        guard cachedThumbnail(for: mediaID) == nil else { return }
-        guard preloadTasks[cacheKey] == nil else { return }
+        guard cachedThumbnail(for: mediaID) == nil else { return nil }
+        if let task = preloadTasks[cacheKey] { return task }
 
         // Keep range-index I/O off the main actor during scroll visibility updates.
         // Only complete caches become file assets; partial caches use the loader
         // below so thumbnail reads cannot consume holes in a sparse video file.
         let task = Task {
-            defer { preloadTasks.removeValue(forKey: cacheKey) }
+            defer {
+                // Cancellation removes the entry before stopping the generator. It may
+                // have been replaced while cancellation was completing.
+                if !Task.isCancelled { preloadTasks.removeValue(forKey: cacheKey) }
+            }
 
             let cachedFileURL = await withCheckedContinuation { continuation in
                 Self.posterDiskCheckQueue.async {
@@ -2207,14 +2207,14 @@ class SharedAssetCache: ObservableObject {
             guard !Task.isCancelled, cachedThumbnail(for: mediaID) == nil else { return }
 
             if let cachedFileURL {
-                generateThumbnail(from: AVURLAsset(url: cachedFileURL), for: mediaID)
+                await generateThumbnail(from: AVURLAsset(url: cachedFileURL), for: mediaID)
                 return
             }
 
             guard allowNetwork else { return }
 
             if let cachedAsset = assetCache[cacheKey] {
-                generateThumbnail(from: cachedAsset, for: mediaID)
+                await generateThumbnail(from: cachedAsset, for: mediaID)
                 return
             }
 
@@ -2224,7 +2224,7 @@ class SharedAssetCache: ObservableObject {
                     guard !Task.isCancelled,
                           let asset = assetCache[cacheKey],
                           cachedThumbnail(for: mediaID) == nil else { return }
-                    generateThumbnail(from: asset, for: mediaID)
+                    await generateThumbnail(from: asset, for: mediaID)
                 } catch {
                     // Poster preload failure is non-critical; visible playback can still load normally.
                 }
@@ -2235,13 +2235,23 @@ class SharedAssetCache: ObservableObject {
                 let asset = try await getAsset(for: url, mediaID: mediaID, tweetId: tweetId, mediaType: mediaType)
                 guard !Task.isCancelled,
                       cachedThumbnail(for: mediaID) == nil else { return }
-                generateThumbnail(from: asset, for: mediaID)
+                await generateThumbnail(from: asset, for: mediaID)
             } catch {
                 // Poster preload failure is non-critical; visible playback can still load normally.
             }
         }
 
         preloadTasks[cacheKey] = task
+        return task
+    }
+
+    /// An idle caller can leave a shared poster running when visible/directional work
+    /// still needs it. Otherwise cancel the actual generator along with its task.
+    func cancelIdlePosterPreload(_ task: Task<Void, Never>, for mediaID: String) {
+        guard preloadTasks[mediaID] == task,
+              !visibleVideoMids.contains(mediaID),
+              !protectedPreloadMids.contains(mediaID) else { return }
+        cancelPreloadTaskEntry(for: mediaID)
     }
     
     /// Preload player (not just asset) for upcoming video in scroll direction.
@@ -2322,7 +2332,7 @@ class SharedAssetCache: ObservableObject {
                     if !decoded,
                        cachedThumbnail(for: mediaID) == nil,
                        let readyAsset = readyAssetIfAvailable(from: player) {
-                        generateThumbnail(from: readyAsset, for: mediaID)
+                        await generateThumbnail(from: readyAsset, for: mediaID)
                     }
                 }
 
@@ -2381,7 +2391,7 @@ class SharedAssetCache: ObservableObject {
                 if !decoded,
                    cachedThumbnail(for: mediaID) == nil,
                    let readyAsset = readyAssetIfAvailable(from: player) {
-                    generateThumbnail(from: readyAsset, for: mediaID)
+                    await generateThumbnail(from: readyAsset, for: mediaID)
                 }
             }
         }
@@ -2602,23 +2612,31 @@ class SharedAssetCache: ObservableObject {
         }
     }
 
-    /// Generate and cache a first-frame thumbnail from a video asset.
-    private func generateThumbnail(from asset: AVAsset, for mediaID: String) {
+    /// Keep the preload task alive through frame generation so it owns the work's
+    /// concurrency slot and cancellation, rather than leaving a detached generator behind.
+    private func generateThumbnail(from asset: AVAsset, for mediaID: String) async {
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 720, height: 720)
         generator.requestedTimeToleranceBefore = .positiveInfinity
         generator.requestedTimeToleranceAfter = .positiveInfinity
-        let times = [0.0, 0.1, 0.5, 1.0].map {
-            NSValue(time: CMTime(seconds: $0, preferredTimescale: 600))
-        }
-        generator.generateCGImagesAsynchronously(forTimes: times) { _, cgImage, _, result, _ in
-            guard result == .succeeded, let cgImage else { return }
-            let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
-            Task { @MainActor in
-                guard self.cachedThumbnail(for: mediaID) == nil else { return }
-                self.storeCachedThumbnail(image, for: mediaID, source: "preload")
+        // Keep the non-Sendable generator on this actor, including cancellation.
+        let cancelGeneration: @MainActor @Sendable () -> Void = { generator.cancelAllCGImageGeneration() }
+        await withTaskCancellationHandler {
+            for seconds in [0.0, 0.1, 0.5, 1.0] {
+                guard !Task.isCancelled, cachedThumbnail(for: mediaID) == nil else { return }
+                let cgImage = await withCheckedContinuation { (continuation: CheckedContinuation<CGImage?, Never>) in
+                    generator.generateCGImageAsynchronously(for: CMTime(seconds: seconds, preferredTimescale: 600)) { image, _, _ in
+                        continuation.resume(returning: image)
+                    }
+                }
+                guard !Task.isCancelled else { return }
+                guard let cgImage else { continue }
+                let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
+                storeCachedThumbnail(image, for: mediaID, source: "preload")
             }
+        } onCancel: {
+            Task { @MainActor in cancelGeneration() }
         }
     }
 

@@ -263,6 +263,7 @@ struct TweetListView: View {
     /// When each page was last claimed for a full read, so a user who keeps stopping on
     /// the same page does not re-read it at every stop.
     @State private var pageFullReadAt: [UInt: Date] = [:]
+    @State private var deferredPageReadTasks: [UUID: Task<Void, Never>] = [:]
     private let minimumFullReadInterval: TimeInterval = 60
     
     // Minimum duration to show the loading spinner (in seconds)
@@ -551,6 +552,7 @@ struct TweetListView: View {
         tweets.mergeTweets(pendingTweets)
         pendingProfileNewTweets.removeAll()
         showProfileNewTweetsBanner = false
+        resetDeferredPageReads()
         currentPage = 0
         setPaginationState(.canLoadMore, reason: "applyPendingProfileNewTweets")
         scheduleMemoryMaintenance(delay: 0.2)
@@ -1150,6 +1152,7 @@ struct TweetListView: View {
                             tweets.mergeTweets(renderableTweets)
                         }
                     }
+                    resetDeferredPageReads()
                     currentPage = 0
                     setPaginationStateFromServerResponse(
                         responseCount: freshTweets.count,
@@ -1173,6 +1176,7 @@ struct TweetListView: View {
     }
     
     func performInitialLoad() async {
+        resetDeferredPageReads()
         currentPage = 0
         didConfirmEmptyFromServer = false
         setPaginationState(.canLoadMore, reason: "performInitialLoad")
@@ -1279,6 +1283,7 @@ struct TweetListView: View {
         initialLoadComplete = false
         didConfirmEmptyFromServer = false
         setPaginationState(.canLoadMore, reason: "refreshTweets")
+        resetDeferredPageReads()
         currentPage = 0
 
         // DON'T clear existing tweets - keep them while refreshing for better UX
@@ -1299,6 +1304,7 @@ struct TweetListView: View {
         initialLoadComplete = false
         didConfirmEmptyFromServer = false
         setPaginationState(.canLoadMore, reason: "refreshTweetsFromUserPull")
+        resetDeferredPageReads()
         currentPage = 0
 
         // Mark the list as refreshing before profile recovery mutates its User
@@ -1438,6 +1444,7 @@ struct TweetListView: View {
     /// Pages are read one at a time, and the run stops between pages if the user starts
     /// scrolling again; unread pages stay owed for the next stop.
     private func readCacheShownPagesFromServer(visibleTweetIds: [MimeiId]) {
+        guard initialLoadComplete, !isLoading else { return }
         let visible = Set(visibleTweetIds)
         let now = Date()
         let fullReads = pageTweetIds
@@ -1456,8 +1463,11 @@ struct TweetListView: View {
             cacheOnlyPages.remove(read.page)
         }
 
-        Task { @MainActor in
+        let taskId = UUID()
+        deferredPageReadTasks[taskId] = Task { @MainActor in
+            defer { deferredPageReadTasks.removeValue(forKey: taskId) }
             for (index, read) in reads.enumerated() {
+                guard !Task.isCancelled else { return }
                 if isFeedScrollInteractionActive {
                     releaseUnreadPages(reads[index...])
                     return
@@ -1465,15 +1475,29 @@ struct TweetListView: View {
                 let known = read.isFullRead ? [] : knownTweetIds(around: read.page)
                 do {
                     let fetched = try await tweetFetcher(read.page, pageSize, false, known)
+                    // A page-zero reset cancels this read even if the RPC itself finishes.
+                    // Its old page must not be appended into the refreshed list.
+                    guard !Task.isCancelled else { return }
                     let valid = visibleTweetsExcludingDeleted(fetched.compactMap { $0 })
                     applyPaginatedTweets(valid, appendingNewRows: preserveOrder)
                     pageTweetIds[read.page] = valid.map(\.mid)
                 } catch {
+                    guard !Task.isCancelled else { return }
                     DiagnosticLog.error("feed", "Deferred page read failed, feed=\(feedIdentifier) page=\(read.page) full=\(read.isFullRead): \(error)")
                     releaseUnreadPages([read][...])
                 }
             }
         }
+    }
+
+    /// Page numbers belong to one pagination pass. Cancel its deferred reads before
+    /// returning to page zero, together with the claims and ids those reads used.
+    private func resetDeferredPageReads() {
+        for task in deferredPageReadTasks.values { task.cancel() }
+        deferredPageReadTasks.removeAll()
+        pageTweetIds.removeAll()
+        cacheOnlyPages.removeAll()
+        pageFullReadAt.removeAll()
     }
 
     /// Undoes the claim on pages that were not read, so the next scroll stop picks them up.

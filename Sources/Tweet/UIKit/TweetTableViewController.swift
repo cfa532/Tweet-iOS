@@ -3412,6 +3412,7 @@ class TweetTableViewController: UITableViewController {
         // User started dragging - reset callback baseline to current position
         // so accumulated delta starts fresh from the new drag gesture
         cancelBackgroundResumeForUserScroll()
+        idleMediaPreloadTask?.cancel()
         isUserDragging = true
         isDecelerating = false
         lastScrollVelocitySampleTime = 0
@@ -3969,20 +3970,38 @@ class TweetTableViewController: UITableViewController {
 
     // MARK: - Idle media preload
 
-    /// One off-screen media file for the idle preload, resolved on the main actor.
+    /// Value-only jobs keep model reads on the main actor and downloads off it.
     private enum IdleMediaPreloadItem: Sendable {
-        case image(attachment: MimeiFileType, mid: String, url: URL)
+        case author(userId: String)
+        case image(mid: String, url: URL)
         /// A video gets its first few seconds cached on disk, without a player. A progressive
         /// video also gets its cover frame first; an HLS cover needs a player, so it has none.
         case video(url: URL, mediaID: String, tweetId: String, isHLS: Bool)
 
-        /// Runs off the main actor; only the video cover hops back for SharedAssetCache.
+        /// Runs off the main actor; author snapshots and video covers hop back as needed.
         func preload() async {
             switch self {
-            case .image(let attachment, let mid, let url):
+            case .author(let userId):
+                do {
+                    guard let user = try await HproseInstance.shared.preloadTweetAuthor(userId) else { return }
+                    let avatar = await MainActor.run { () -> (key: String, url: URL)? in
+                        guard let rawKey = user.avatar, let urlString = user.avatarUrl,
+                              let url = URL(string: urlString) else { return nil }
+                        // Match both UIKit and SwiftUI avatars so a cell reuses these bytes.
+                        return ("avatar_\(rawKey)", url)
+                    }
+                    guard !Task.isCancelled, let avatar,
+                          !ImageCacheManager.shared.hasCachedImage(forMid: avatar.key) else { return }
+                    _ = await ImageCacheManager.shared.loadAndCacheImage(from: avatar.url, forKey: avatar.key, priority: .low)
+                } catch {
+                    if !Task.isCancelled {
+                        print("⚠️ [IDLE PRELOAD] Author \(userId.prefix(8)) failed: \(error)")
+                    }
+                }
+            case .image(let mid, let url):
                 // Disk-cached images need no download: the cell reads them on appear.
                 guard !ImageCacheManager.shared.hasCachedImage(forMid: mid) else { return }
-                _ = await ImageCacheManager.shared.loadAndCacheImage(from: url, for: attachment, priority: .low)
+                _ = await ImageCacheManager.shared.loadAndCacheImage(from: url, forKey: mid, priority: .low)
             case .video(let url, let mediaID, let tweetId, let isHLS):
                 let seconds = FeedPlaybackTuning.idleVideoPrefetchSeconds
                 if isHLS {
@@ -3999,16 +4018,19 @@ class TweetTableViewController: UITableViewController {
     /// and after idle list changes (pages appended at rest included), so the row snapshot is
     /// always current; files a previous pass already cached are skipped cheaply.
     private func startIdleMediaPreload() {
-        idleMediaPreloadTask?.cancel()
+        let previousTask = idleMediaPreloadTask
+        previousTask?.cancel()
         idleMediaPreloadTask = Task { @MainActor [weak self] in
+            // Shared work may still have a visible owner. Keep its lane occupied until
+            // it finishes before a replacement pass starts more downloads.
+            await previousTask?.value
+            guard !Task.isCancelled else { return }
             await self?.runIdleMediaPreload()
         }
     }
 
-    /// Order: every loaded row below the viewport (the preloaded pages), top to bottom, then
-    /// one page above it, nearest row first. Each file starts only while the list is at rest
-    /// and the media on screen has finished loading, so the preload never takes bandwidth
-    /// from what the user is looking at.
+    /// Warm a bounded window in the last scroll direction, then the opposite direction.
+    /// New work starts only while the list is at rest and on-screen media has bandwidth.
     private func runIdleMediaPreload() async {
         let items = idleMediaPreloadItems()
         guard !items.isEmpty else { return }
@@ -4057,16 +4079,15 @@ class TweetTableViewController: UITableViewController {
         visibleImageAttachmentIds().contains { GlobalImageLoadManager.shared.hasLoad(id: $0) }
     }
 
-    /// preloadPoster is fire-and-forget; this holds the caller's lane until its preload task
-    /// ends, so covers download a lane at a time instead of all at once.
+    /// Hold the lane through poster generation, including a shared directional preload.
     private static func preloadVideoCover(url: URL, mediaID: String, tweetId: String) async {
         let cache = SharedAssetCache.shared
         guard cache.cachedThumbnail(for: mediaID) == nil else { return }
-        cache.preloadPoster(for: url, mediaID: mediaID, tweetId: tweetId, mediaType: .video)
-        while !Task.isCancelled,
-              cache.hasPreloadTask(for: mediaID),
-              cache.cachedThumbnail(for: mediaID) == nil {
-            try? await Task.sleep(nanoseconds: 250_000_000)
+        guard let task = cache.preloadPoster(for: url, mediaID: mediaID, tweetId: tweetId, mediaType: .video) else { return }
+        await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            Task { @MainActor in cache.cancelIdlePosterPreload(task, for: mediaID) }
         }
     }
 
@@ -4076,19 +4097,34 @@ class TweetTableViewController: UITableViewController {
               let lastVisibleRow = visibleIndexPaths.last?.row else { return [] }
 
         let totalRows = pinnedTweets.count + tweets.count
-        let forwardRows = Array(min(lastVisibleRow + 1, totalRows)..<totalRows)
-        let backwardRows = Array(stride(
+        let belowCount = isScrollingBackward
+            ? FeedPlaybackTuning.idleOppositeMediaPreloadRowCount
+            : FeedPlaybackTuning.idleDirectionalMediaPreloadRowCount
+        let aboveCount = isScrollingBackward
+            ? FeedPlaybackTuning.idleDirectionalMediaPreloadRowCount
+            : FeedPlaybackTuning.idleOppositeMediaPreloadRowCount
+        let belowRows = Array(min(lastVisibleRow + 1, totalRows)..<min(lastVisibleRow + 1 + belowCount, totalRows))
+        let aboveRows = Array(stride(
             from: firstVisibleRow - 1,
-            through: max(0, firstVisibleRow - FeedPlaybackTuning.idleBackwardMediaPreloadRowCount),
+            through: max(0, firstVisibleRow - aboveCount),
             by: -1
         ))
+        let rows = isScrollingBackward ? aboveRows + belowRows : belowRows + aboveRows
 
         var items: [IdleMediaPreloadItem] = []
         // On-screen media is the cells' own job.
         var seenMids = visibleImageAttachmentIds()
-        for row in forwardRows + backwardRows {
+        var seenAuthorIds = Set<String>()
+        for row in rows {
             guard let tweet = tweetForRow(row) else { continue }
-            for source in mediaPreloadSources(for: tweet) {
+            let sources = mediaPreloadSources(for: tweet)
+            let authorIds = ([tweet] + sources).flatMap {
+                [$0.authorId, $0.originalAuthorId, $0.quotedCommentAuthorId].compactMap { $0 }
+            }
+            for authorId in authorIds where seenAuthorIds.insert(authorId).inserted {
+                items.append(.author(userId: authorId))
+            }
+            for source in sources {
                 let baseUrl = resolvedMediaBaseUrl(for: source)
                 let mediaAttachments = source.attachments?
                     .filter { TweetBodyUIView.isMediaType($0.type) }
@@ -4103,7 +4139,7 @@ class TweetTableViewController: UITableViewController {
                         guard ImageCacheManager.shared.getCompressedImageFromMemory(for: attachment) == nil,
                               let baseUrl,
                               let url = attachment.getUrl(baseUrl) else { continue }
-                        items.append(.image(attachment: attachment, mid: attachment.mid, url: url))
+                        items.append(.image(mid: attachment.mid, url: attachment.previewOrOriginalURL(url)))
                     case .video, .hls_video:
                         // No "already cached" skip here: the cover and head checks are cheap
                         // and run off the main actor in preload().
@@ -4123,7 +4159,6 @@ class TweetTableViewController: UITableViewController {
     /// Stops both the directional cache promotions and the idle media preload.
     private func cancelMediaPreloads() {
         idleMediaPreloadTask?.cancel()
-        idleMediaPreloadTask = nil
         for task in activeDirectionalImagePreloadTasks.values {
             task.cancel()
         }

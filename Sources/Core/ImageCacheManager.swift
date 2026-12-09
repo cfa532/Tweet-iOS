@@ -97,14 +97,9 @@ class ImageCacheManager: @unchecked Sendable {
     
     // Request deduplication: Track ongoing requests to prevent duplicate downloads
     private var ongoingRequests: [String: Task<UIImage?, Never>] = [:]
-    /// Callers still waiting on each original-image request in `ongoingRequests`.
-    /// An original is a full-resolution download and decode wanted only by the page
-    /// on screen. Cancelling a caller's own Task never reached the shared download
-    /// Task, so swiping through a gallery kept every abandoned original downloading,
-    /// decoding and replacing its preview. When the last waiter cancels, the shared
-    /// Task is cancelled. Thumbnails are not counted: an abandoned thumbnail still
-    /// fills the cache for scroll-back, and their callers rely on that.
-    private var originalRequestWaiters: [String: Int] = [:]
+    /// Callers still waiting on each shared image request. Cancelling the last waiter
+    /// cancels the download; a visible cell joining an idle preload keeps it alive.
+    private var requestWaiters: [String: Int] = [:]
     private let requestsQueue = DispatchQueue(label: "com.zz.imagecache.requests", qos: .userInitiated, attributes: .concurrent)
     
     // Avatar loading throttling
@@ -497,7 +492,7 @@ class ImageCacheManager: @unchecked Sendable {
                 task.cancel()
             }
             self.ongoingRequests.removeAll()
-            self.originalRequestWaiters.removeAll()
+            self.requestWaiters.removeAll()
         }
         avatarQueue.async(flags: .barrier) {
             for req in self.pendingAvatarRequests {
@@ -521,7 +516,7 @@ class ImageCacheManager: @unchecked Sendable {
                     task.cancel()
                     cancelled += 1
                 }
-                self.originalRequestWaiters.removeValue(forKey: cacheKey)
+                self.requestWaiters.removeValue(forKey: cacheKey)
             }
             if cancelled > 0 {
                 print("🛑 [ImageCacheManager] Cancelled \(cancelled) in-flight image request(s) for focused fullscreen load: \(mid)")
@@ -781,13 +776,22 @@ class ImageCacheManager: @unchecked Sendable {
         return data
     }
     
+    @MainActor
     func loadAndCacheImage(from url: URL, for attachment: MimeiFileType, priority: ImageLoadingPriority = .normal) async -> UIImage? {
         guard let cacheKey = getCacheKey(for: attachment) else {
             print("DEBUG: [ImageCacheManager] Cannot load image - no cache key available")
             return nil
         }
+        return await loadAndCacheImage(from: attachment.previewOrOriginalURL(url), forKey: cacheKey, priority: priority)
+    }
+
+    /// The URL is already resolved to the feed preview (or original when no preview exists).
+    /// Value arguments let idle workers download and decode without reading a media model.
+    func loadAndCacheImage(from url: URL, forKey cacheKey: String, priority: ImageLoadingPriority = .normal) async -> UIImage? {
+        guard !Task.isCancelled else { return nil }
 
         let registration = requestsQueue.sync(flags: .barrier) { () -> (task: Task<UIImage?, Never>, created: Bool) in
+            requestWaiters[cacheKey, default: 0] += 1
             if let existingTask = ongoingRequests[cacheKey] {
                 return (existingTask, false)
             }
@@ -807,14 +811,7 @@ class ImageCacheManager: @unchecked Sendable {
                 }
                 try Task.checkCancellation()
                 
-                // Feed-size loads fetch the image's preview when it has one (at most
-                // ~200 KB instead of the full original). The result is cached under the
-                // same key as before, so opening the original still replaces it.
-                let fetchURL = attachment.previewOrOriginalURL(url)
-                if fetchURL != url {
-                    print("🖼️ [IMAGE LOAD] \(cacheKey.prefix(8)) fetching preview \(fetchURL.lastPathComponent.prefix(8))")
-                }
-                var request = URLRequest(url: fetchURL)
+                var request = URLRequest(url: url)
                 request.timeoutInterval = Constants.IMAGE_LOAD_TIMEOUT
                 request.cachePolicy = .returnCacheDataElseLoad
                 
@@ -823,14 +820,13 @@ class ImageCacheManager: @unchecked Sendable {
                 
                 guard let httpResponse = downloadResult.1 as? HTTPURLResponse,
                       (200...299).contains(httpResponse.statusCode) else {
-                    print("Error: Invalid response for image at \(fetchURL)")
+                    print("Error: Invalid response for image at \(url)")
                     return nil
                 }
                 
+                try Task.checkCancellation()
                 let data = try Data(contentsOf: downloadResult.0, options: .mappedIfSafe)
-                self.cacheImageData(data, for: attachment)
-                
-                return self.getCompressedImage(for: attachment)
+                return self.cacheImageData(data, forKey: cacheKey)
             } catch {
                 print("Error loading image from \(url): \(error.localizedDescription)")
                 return nil
@@ -845,13 +841,18 @@ class ImageCacheManager: @unchecked Sendable {
             let state = memoryDuplicateBlockState()
             if state.blocked {
                 print("🚫 [ImageCacheManager] Memory at \(String(format: "%.1f", state.percentage * 100))% (threshold \(String(format: "%.0f", state.threshold * 100))%) - rejecting duplicate image request for \(cacheKey)")
+                leaveRequest(registration.task, forKey: cacheKey)
                 return nil
             }
         }
 
-        // Wait for result
-        let result = await registration.task.value
-        removeFinishedRequest(registration.task, forKey: cacheKey)
+        let task = registration.task
+        let result = await withTaskCancellationHandler {
+            await task.value
+        } onCancel: {
+            self.leaveRequest(task, forKey: cacheKey)
+        }
+        removeFinishedRequest(task, forKey: cacheKey)
         return result
     }
 
@@ -862,21 +863,21 @@ class ImageCacheManager: @unchecked Sendable {
         requestsQueue.async(flags: .barrier) {
             guard self.ongoingRequests[key] == task else { return }
             self.ongoingRequests.removeValue(forKey: key)
-            self.originalRequestWaiters.removeValue(forKey: key)
+            self.requestWaiters.removeValue(forKey: key)
         }
     }
 
-    /// A waiter on an original-image request left (cancelled or rejected). Cancel the
+    /// A waiter on a shared image request left (cancelled or rejected). Cancel the
     /// shared download when nobody is left waiting for it.
-    private func leaveOriginalRequest(_ task: Task<UIImage?, Never>, forKey key: String) {
+    private func leaveRequest(_ task: Task<UIImage?, Never>, forKey key: String) {
         requestsQueue.async(flags: .barrier) {
             guard self.ongoingRequests[key] == task else { return }
-            let remaining = (self.originalRequestWaiters[key] ?? 1) - 1
+            let remaining = (self.requestWaiters[key] ?? 1) - 1
             if remaining > 0 {
-                self.originalRequestWaiters[key] = remaining
+                self.requestWaiters[key] = remaining
                 return
             }
-            self.originalRequestWaiters.removeValue(forKey: key)
+            self.requestWaiters.removeValue(forKey: key)
             self.ongoingRequests.removeValue(forKey: key)
             task.cancel()
         }
@@ -904,8 +905,8 @@ class ImageCacheManager: @unchecked Sendable {
         }
 
         let registration = requestsQueue.sync(flags: .barrier) { () -> (task: Task<UIImage?, Never>, created: Bool) in
-            // This caller now waits on the request; see originalRequestWaiters.
-            originalRequestWaiters[cacheKey, default: 0] += 1
+            // This caller now waits on the request; see requestWaiters.
+            requestWaiters[cacheKey, default: 0] += 1
             if let existingTask = ongoingRequests[cacheKey] {
                 return (existingTask, false)
             }
@@ -965,7 +966,7 @@ class ImageCacheManager: @unchecked Sendable {
             let state = memoryDuplicateBlockState()
             if state.blocked {
                 print("🚫 [ImageCacheManager] Memory at \(String(format: "%.1f", state.percentage * 100))% (threshold \(String(format: "%.0f", state.threshold * 100))%) - rejecting duplicate original image request for \(cacheKey)")
-                leaveOriginalRequest(registration.task, forKey: cacheKey)
+                leaveRequest(registration.task, forKey: cacheKey)
                 return nil
             }
         }
@@ -976,7 +977,7 @@ class ImageCacheManager: @unchecked Sendable {
         let result = await withTaskCancellationHandler {
             await task.value
         } onCancel: {
-            self.leaveOriginalRequest(task, forKey: cacheKey)
+            self.leaveRequest(task, forKey: cacheKey)
         }
         removeFinishedRequest(task, forKey: cacheKey)
         return result

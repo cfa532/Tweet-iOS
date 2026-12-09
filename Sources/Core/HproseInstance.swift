@@ -1826,19 +1826,26 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     // in BackgroundTweetPrefetcher. They are deliberately narrower than the functions the
     // visible lists use (fetchTweetFeed, fetchUserTweets, getUserTweetsByType): they
     // decode to `TweetRecord` and write Core Data without going through
-    // `TweetStore.merge`, so no `Tweet` or `User` singleton is created. Nothing is
-    // published into a visible list, and nothing survives in memory once the page is
-    // written. They also skip the background author and comment-parent fetches:
-    // read-ahead must not fan out into more requests.
+    // `TweetStore.merge`, so no Tweet singleton is created or published into a list.
+    // Author IDs are returned for the prefetcher to warm sequentially under its traffic
+    // gate; page reads themselves never fan out into author or comment-parent requests.
     //
     // There is no route retry either. Nobody is waiting on these pages, so a failure is
     // simply reported and BackgroundTweetPrefetcher backs off.
     //
-    // Each returns the number of rows the server returned, nil slots included. A page
-    // shorter than `pageSize` means the backend has no more entries.
+    // Preserve the raw row count, nil slots included, separately from cached authors:
+    // a page shorter than `pageSize` means the backend has no more entries.
+    struct CachedTweetPage: Sendable {
+        let rowCount: Int
+        var authorIds: Set<String> = []
+
+        mutating func includeAuthors(of record: TweetRecord) {
+            authorIds.formUnion([record.authorId, record.originalAuthorId, record.quotedCommentAuthorId].compactMap { $0 })
+        }
+    }
 
     /// One page of the app user's following feed (`get_tweet_feed`).
-    func cacheMainFeedPage(pageNumber: UInt, pageSize: UInt) async throws -> Int {
+    func cacheMainFeedPage(pageNumber: UInt, pageSize: UInt) async throws -> CachedTweetPage {
         let (appUserMid, appUserBaseUrl) = await MainActor.run {
             (self.appUser.mid, self.appUser.baseUrl)
         }
@@ -1861,7 +1868,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     ///
     /// - Parameter readNodeURL: the user's live read route (`User.baseUrl`), the same
     ///   node fetchUserTweets reads.
-    func cacheUserTweetsPage(userId: String, readNodeURL: URL?, pageNumber: UInt, pageSize: UInt) async throws -> Int {
+    func cacheUserTweetsPage(userId: String, readNodeURL: URL?, pageNumber: UInt, pageSize: UInt) async throws -> CachedTweetPage {
         let appUserMid = await MainActor.run { self.appUser.mid }
         return try await cacheTweetListPage(
             entry: "get_tweets_by_user",
@@ -1886,7 +1893,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         pageNumber: UInt,
         pageSize: UInt,
         cacheKey: (TweetRecord) -> String?
-    ) async throws -> Int {
+    ) async throws -> CachedTweetPage {
         guard let baseUrl else {
             throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Client not initialized", comment: "Client initialization error")])
         }
@@ -1912,6 +1919,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
 
         let tweetsData = response["tweets"] as? [[String: Any]?] ?? []
         let originalTweetsData = response["originalTweets"] as? [[String: Any]?] ?? []
+        var result = CachedTweetPage(rowCount: tweetsData.count)
         let cache = TweetCacheManager.shared
         let readNodeURL = Self.tweetReadNodeURL(responseClient)
 
@@ -1920,15 +1928,17 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         for dict in originalTweetsData.compactMap({ $0 }) {
             guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: readNodeURL) else { continue }
             cache.saveTweetRecord(record, userId: record.authorId)
+            result.includeAuthors(of: record)
         }
 
         for dict in tweetsData.compactMap({ $0 }) {
             guard let record = try? TweetRecord.fromDictionary(dict, readNodeURL: readNodeURL),
                   let key = cacheKey(record) else { continue }
             cache.saveTweetRecord(record, userId: key)
+            result.includeAuthors(of: record)
         }
 
-        return tweetsData.count
+        return result
     }
 
     /// One page of a user's bookmark or favorite list (`get_user_meta`), filed exactly as
@@ -1947,7 +1957,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         type: UserContentType,
         pageNumber: UInt,
         pageSize: UInt
-    ) async throws -> Int {
+    ) async throws -> CachedTweetPage {
         guard type == .BOOKMARKS || type == .FAVORITES else {
             preconditionFailure("cacheSavedListPage reads bookmark and favorite lists only, not \(type)")
         }
@@ -1981,6 +1991,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         // The response is authoritative for this ranked page, as in getUserTweetsByType.
         await cache.clearSavedListCachePage(cacheKey: cacheKey, page: pageNumber, pageSize: pageSize)
 
+        var result = CachedTweetPage(rowCount: items.count)
         let readNodeURL = Self.tweetReadNodeURL(responseClient)
         for (index, item) in items.enumerated() {
             guard let dict = item as? [String: Any],
@@ -1993,6 +2004,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 if record.favorites == nil { record.favorites = [false, false, false] }
                 record.favorites?[type == .BOOKMARKS ? 1 : 0] = true
             }
+            result.includeAuthors(of: record)
             cache.saveTweetRecord(
                 record,
                 userId: cacheKey,
@@ -2000,7 +2012,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             )
         }
 
-        return items.count
+        return result
     }
 
     
@@ -2774,13 +2786,32 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             }
             // Backstop: ensure repeated fetchUser failures drive the 2-strike session block,
             // even if the inner performUserUpdate path didn't record this attempt.
-            if !skipRetryAndBlacklist {
+            // Idle author reads are cancelled when scrolling resumes. Cancellation
+            // is not evidence that this author's data or serving node failed.
+            if !skipRetryAndBlacklist && !(error is CancellationError) && !Task.isCancelled {
                 blackList.recordFailure(userId)
             }
             throw error
         }
     }
     
+    /// Warm a row's author using ordinary get_user reads. Unlike the visible fetch path,
+    /// expired metadata is refreshed in this task so cancellation and idle gates retain
+    /// ownership of the work instead of spawning an unbounded background refresh.
+    @MainActor
+    func preloadTweetAuthor(_ userId: String) async throws -> User? {
+        try Task.checkCancellation()
+        guard userId != Constants.GUEST_ID else { return nil }
+        let cached = await TweetCacheManager.shared.fetchUser(mid: userId)
+        if cached.username != nil, cached.baseUrl != nil, !(await cached.hasExpired()) {
+            return cached
+        }
+        guard !blackList.isBlacklisted(userId) else { return nil }
+        try Task.checkCancellation()
+        return try await fetchUser(userId, maxRetries: 1, forceRefresh: true,
+                                   refreshExpiredCacheInBackground: false)
+    }
+
     // Track ongoing user updates to prevent concurrent calls for the same user
     private var ongoingUserUpdates: Set<String> = []
     private var userUpdateErrors: [String: NSError] = [:]
@@ -3199,6 +3230,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     throw HproseError.noResponse(userId: userMid)
                 }
 
+                try Task.checkCancellation()
+
                 // Check if the response is an error object (network failure case)
                 if let error = rawResponse as? Error {
                     let nsError = error as NSError
@@ -3232,9 +3265,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 throw HproseError.invalidUserData(userId: userMid, reason: "Null user data response")
             } catch {
                 // Handle cancellation specially - don't log as failure, don't retry
-                if error is CancellationError {
+                if error is CancellationError || Task.isCancelled {
                     hproseDebug("DEBUG: [\(logPrefix)] Fetch cancelled for userId: \(userMid), attempt: \(attempt)/\(maxRetries)")
-                    throw error // Propagate cancellation immediately
+                    throw CancellationError()
                 }
 
                 if let typedError = error as? HproseError,

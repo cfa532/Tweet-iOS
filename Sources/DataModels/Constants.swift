@@ -41,9 +41,9 @@ enum FeedPlaybackTuning {
     /// Rows ahead whose disk-cached images are promoted to memory while the list moves.
     static let directionalImagePreloadRowCount = 2
     static let maxDirectionalImagePreloadsInFlight = 4
-    /// Idle preload: once the list rests and on-screen media has loaded, every loaded
-    /// row below the viewport is preloaded, then this many rows above it (one feed page).
-    static let idleBackwardMediaPreloadRowCount = 10
+    /// Idle media window, nearest rows first in the last scroll direction, then opposite it.
+    static let idleDirectionalMediaPreloadRowCount = 10
+    static let idleOppositeMediaPreloadRowCount = 2
     /// Idle preload downloads at most this many media files at a time.
     static let idleMediaPreloadConcurrency = 2
     /// Seconds of each off-screen video the idle preload caches on disk (no player).

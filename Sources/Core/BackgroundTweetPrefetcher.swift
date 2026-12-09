@@ -9,10 +9,10 @@
 //  them — one page at a time, and only while the network is otherwise quiet — so the
 //  pages they have not reached yet are already in Core Data when they get there.
 //
-//  Cache only. It goes through HproseInstance's cache-only page reads, which decode to
-//  TweetRecord and write Core Data without creating Tweet or User singletons, so a
-//  read-ahead page leaves nothing in memory: no objects pinned in Tweet's instance
-//  registry, no @Published churn reaching a visible cell, no growth in the list's array.
+//  Pages decode to TweetRecord and write Core Data without creating Tweet singletons
+//  or growing the visible list. Their authors are then warmed one at a time through
+//  the ordinary user cache, waiting for spare bandwidth before each read. Avatar bytes
+//  belong to the table's bounded directional idle preload, not this page read-ahead.
 //
 //  One list is warmed at a time: the one the user most recently opened. Each list keeps
 //  its own cursor for the session, so returning to a list resumes where its read-ahead
@@ -132,7 +132,7 @@ final class BackgroundTweetPrefetcher {
     }
 
     /// Switch the read-ahead to `feed`. Whatever was being warmed stops; its cursor is kept.
-    private func start(_ feed: Feed, fetchPage: @escaping @MainActor (UInt, UInt) async throws -> Int) {
+    private func start(_ feed: Feed, fetchPage: @escaping @MainActor (UInt, UInt) async throws -> HproseInstance.CachedTweetPage) {
         if activeFeed == feed, task != nil { return }
         activeFeed = feed
         guard cursors[feed]?.isExhausted != true else {
@@ -159,7 +159,7 @@ final class BackgroundTweetPrefetcher {
 
     // MARK: - The loop
 
-    private func run(_ feed: Feed, fetchPage: @MainActor (UInt, UInt) async throws -> Int) async {
+    private func run(_ feed: Feed, fetchPage: @MainActor (UInt, UInt) async throws -> HproseInstance.CachedTweetPage) async {
         var consecutiveFailures = 0
 
         while !Task.isCancelled, cursors[feed]?.isExhausted != true {
@@ -167,7 +167,17 @@ final class BackgroundTweetPrefetcher {
 
             let page = cursors[feed]?.nextPage ?? 0
             do {
-                let rowCount = try await fetchPage(page, Self.pageSize)
+                let result = try await fetchPage(page, Self.pageSize)
+                for authorId in result.authorIds.sorted() {
+                    guard await waitForQuietNetwork() else { return }
+                    do {
+                        _ = try await HproseInstance.shared.preloadTweetAuthor(authorId)
+                    } catch {
+                        guard !Task.isCancelled else { return }
+                        print("⚠️ [PREFETCH] Author \(authorId.prefix(8)) failed: \(error)")
+                    }
+                }
+                let rowCount = result.rowCount
                 // Cancelled mid-read: reset() may have dropped this cursor, and a stale
                 // write would recreate it.
                 guard !Task.isCancelled else { return }
