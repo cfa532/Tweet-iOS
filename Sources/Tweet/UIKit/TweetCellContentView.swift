@@ -618,7 +618,6 @@ class TweetCellContentView: UIView {
         actionBar.parentTweet = commentParentTweet
         // Don't set onCommentTap - let action bar present comment composer directly
         actionBar.onShowLogin = { [weak self] in self?.onShowLogin?() }
-        actionBar.onShowToast = { [weak self] msg, isError in self?.onShowToast?(msg, isError) }
     }
 
     private func configureAsRetweet(tweet: Tweet, hproseInstance: HproseInstance,
@@ -728,7 +727,6 @@ class TweetCellContentView: UIView {
         actionBar.parentTweet = commentParentTweet
         // Don't set onCommentTap - let action bar present comment composer directly
         actionBar.onShowLogin = { [weak self] in self?.onShowLogin?() }
-        actionBar.onShowToast = { [weak self] msg, isError in self?.onShowToast?(msg, isError) }
     }
 
     private func configureQuotedTweet(tweet: Tweet, embeddedTweet: Tweet?,
@@ -756,7 +754,6 @@ class TweetCellContentView: UIView {
         actionBar.parentTweet = commentParentTweet
         // Don't set onCommentTap - let action bar present comment composer directly
         actionBar.onShowLogin = { [weak self] in self?.onShowLogin?() }
-        actionBar.onShowToast = { [weak self] msg, isError in self?.onShowToast?(msg, isError) }
     }
 
     private func configureDisplayedAvatar(for tweet: Tweet) {
@@ -988,14 +985,7 @@ class TweetCellContentView: UIView {
                                 object: nil,
                                 userInfo: ["tweetId": tweet.mid, "isPinned": isPinned]
                             )
-                            NotificationCenter.default.post(
-                                name: .errorOccurred,
-                                object: NSError(
-                                    domain: "PinToggle",
-                                    code: -1,
-                                    userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Failed to update pinned tweet", comment: "Pin tweet error")]
-                                )
-                            )
+                            reportWriteFailure(NSLocalizedString("Failed to update pinned tweet", comment: "Pin tweet error"))
                         }
                     } catch {
                         print("Pin toggle failed: \(error)")
@@ -1004,14 +994,7 @@ class TweetCellContentView: UIView {
                             object: nil,
                             userInfo: ["tweetId": tweet.mid, "isPinned": isPinned]
                         )
-                        NotificationCenter.default.post(
-                            name: .errorOccurred,
-                            object: NSError(
-                                domain: "PinToggle",
-                                code: -1,
-                                userInfo: [NSLocalizedDescriptionKey: ErrorMessageHelper.userFriendlyMessage(from: error)]
-                            )
-                        )
+                        reportWriteFailure(ErrorMessageHelper.userFriendlyMessage(from: error))
                     }
                 }
             }
@@ -1145,6 +1128,7 @@ class TweetCellContentView: UIView {
                         }
                     } catch {
                         print("Privacy toggle failed: \(error)")
+                        reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
                     }
                 }
             }

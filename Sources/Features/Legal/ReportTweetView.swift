@@ -269,9 +269,7 @@ struct ReportTweetView: View {
                 
             } catch {
                 await MainActor.run {
-                    toastMessage = NSLocalizedString("Failed to submit report. Please try again.", comment: "Report error")
-                    toastType = .error
-                    showToast = true
+                    reportWriteFailure(NSLocalizedString("Failed to submit report. Please try again.", comment: "Report error"))
                     isSubmitting = false
                 }
             }

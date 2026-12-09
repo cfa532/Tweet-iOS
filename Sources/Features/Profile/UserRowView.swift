@@ -86,9 +86,6 @@ struct UserRowView: View {
     @State private var loadFailed: Bool = false
     @State private var loadingTask: Task<Void, Never>?
     @State private var currentCancellationToken: UUID
-    @State private var showToast: Bool = false
-    @State private var toastMessage: String = ""
-    @State private var toastType: ToastView.ToastType = .error
     @State private var isToggling: Bool = false
     @EnvironmentObject private var hproseInstance: HproseInstance
     private let horizontalRowPadding: CGFloat = 8
@@ -253,16 +250,6 @@ struct UserRowView: View {
                     .padding(.horizontal, horizontalRowPadding)
             }
         }
-        .overlay(
-            VStack {
-                Spacer()
-                if showToast {
-                    ToastView(message: toastMessage, type: toastType)
-                        .padding(.bottom, 20)
-                }
-            }
-            .animation(.spring(response: 0.3, dampingFraction: 0.7), value: showToast)
-        )
         .onAppear {
             loadUser()
         }
@@ -349,20 +336,8 @@ struct UserRowView: View {
             // Revert the isFollowing state on failure
             await MainActor.run {
                 isFollowing = !wanted
+                reportWriteFailure(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"))
             }
-            showToastMessage(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"))
-        }
-    }
-    
-    private func showToastMessage(_ message: String) {
-        toastMessage = message
-        toastType = .error
-        showToast = true
-        
-        // Auto-hide toast after 3 seconds
-        Task { @MainActor in
-            try? await Task.sleep(nanoseconds: 3_000_000_000)
-            showToast = false
         }
     }
     

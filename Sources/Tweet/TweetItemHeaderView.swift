@@ -758,10 +758,7 @@ struct TweetMenu: View {
                         object: nil,
                         userInfo: ["tweetId": tweet.mid, "isPinned": previousPinStatus]
                     )
-                    NotificationCenter.default.post(
-                        name: .errorOccurred,
-                        object: NSError(domain: "PinToggle", code: -1, userInfo: [NSLocalizedDescriptionKey: message])
-                    )
+                    reportWriteFailure(message)
                 }
             }
         }
@@ -770,7 +767,13 @@ struct TweetMenu: View {
     private func togglePrivacy() {
         guard requireAuthenticatedForWrite() else { return }
         Task {
-            guard let isPrivate = try? await hproseInstance.toggleTweetPrivacy(tweetId: tweet.mid) else { return }
+            let isPrivate: Bool
+            do {
+                isPrivate = try await hproseInstance.toggleTweetPrivacy(tweetId: tweet.mid)
+            } catch {
+                reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
+                return
+            }
             await MainActor.run {
                 tweet.isPrivate = isPrivate
                 TweetCacheManager.shared.saveTweet(tweet, userId: tweet.authorId)
@@ -839,12 +842,8 @@ struct TweetMenu: View {
                                 }
                             } catch {
                                 print("DEBUG: [TweetMenu] Pin toggle failed: \(error)")
-                                // Show error toast
                                 await MainActor.run {
-                                    NotificationCenter.default.post(
-                                        name: .errorOccurred,
-                                        object: NSError(domain: "PinToggle", code: -1, userInfo: [NSLocalizedDescriptionKey: String(format: NSLocalizedString("Failed to update pin status: %@", comment: ""), ErrorMessageHelper.userFriendlyMessage(from: error))])
-                                    )
+                                    reportWriteFailure(String(format: NSLocalizedString("Failed to update pin status: %@", comment: ""), ErrorMessageHelper.userFriendlyMessage(from: error)))
                                 }
                             }
                         }
@@ -905,16 +904,7 @@ struct TweetMenu: View {
                                 await MainActor.run {
                                     print("[TweetMenu] Privacy update failed: \(error.localizedDescription)")
                                     
-                                    // Send notification for global toast
-                                    let message = NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails")
-                                    NotificationCenter.default.post(
-                                        name: .tweetPrivacyUpdated,
-                                        object: nil,
-                                        userInfo: [
-                                            "message": message,
-                                            "type": "error"
-                                        ]
-                                    )
+                                    reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
                                 }
                             }
                         }

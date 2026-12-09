@@ -805,29 +805,6 @@ struct ContentView: View {
             }
         )
 
-        // 6a. Pin toggle failed
-        notificationObservers.append(
-            NotificationCenter.default.addObserver(
-                forName: .errorOccurred,
-                object: nil,
-                queue: .main
-            ) { notification in
-                guard let error = notification.object as? NSError, error.domain == "PinToggle" else { return }
-                let message = ErrorMessageHelper.userFriendlyMessage(from: error)
-                MainActor.assumeIsolated {
-                    self.toastMessage = message
-                    self.toastType = .warning
-                    self.showToast = true
-
-                    DispatchQueue.main.asyncAfter(deadline: .now() + 5.0) {
-                        MainActor.assumeIsolated {
-                            withAnimation { self.showToast = false }
-                        }
-                    }
-                }
-            }
-        )
-
         // 6b. Audio playback warning
         notificationObservers.append(
             NotificationCenter.default.addObserver(

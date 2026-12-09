@@ -133,9 +133,6 @@ struct TweetActionButtonsView: View {
     var onShareVisibilityChange: ((Bool) -> Void)? = nil
     @State private var showCommentCompose = false
     @State private var showLoginSheet = false
-    @State private var showToast = false
-    @State private var toastMessage = ""
-    @State private var toastType: ToastView.ToastType = .error
     @State private var retweetStartToastID: UUID?
     @State private var attachmentPreviewImage: UIImage? = nil
     @State private var isPreparingShare = false
@@ -207,19 +204,11 @@ struct TweetActionButtonsView: View {
                         } catch {
                             print("❌ [Retweet] Retweet failed for tweet: \(tweet.mid), error: \(error)")
                             
-                            // Show error toast only after all retries are exhausted
-                            // Note: uploadTweet() uses withRetry() which does 2 retries internally,
-                            // so this error is only reached after final retry fails
+                            // Reached only after the final retry: uploadTweet() uses withRetry()
+                            // internally.
                             await MainActor.run {
                                 retweetStartToastID = nil
-                                showToast = true
-                                toastMessage = ErrorMessageHelper.userFriendlyMessage(from: error)
-                                toastType = .error
-                                
-                                // Show error toast for 3 seconds
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                                    showToast = false
-                                }
+                                reportWriteFailure(ErrorMessageHelper.userFriendlyMessage(from: error))
                             }
                         }
                     }
@@ -317,16 +306,8 @@ struct TweetActionButtonsView: View {
                                 )
                             }
                             
-                            // Show error toast
                             await MainActor.run {
-                                showToast = true
-                                toastMessage = wasFavorite ? NSLocalizedString("Failed to remove favorite. Please try again.", comment: "Remove favorite error") : NSLocalizedString("Failed to add favorite. Please try again.", comment: "Add favorite error")
-                                toastType = .error
-                                
-                                // Auto-hide toast after 3 seconds
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                                    showToast = false
-                                }
+                                reportWriteFailure(wasFavorite ? NSLocalizedString("Failed to remove favorite. Please try again.", comment: "Remove favorite error") : NSLocalizedString("Failed to add favorite. Please try again.", comment: "Add favorite error"))
                             }
                         }
                     }
@@ -423,16 +404,8 @@ struct TweetActionButtonsView: View {
                                 )
                             }
                             
-                            // Show error toast
                             await MainActor.run {
-                                showToast = true
-                                toastMessage = wasBookmarked ? NSLocalizedString("Failed to remove bookmark. Please try again.", comment: "Remove bookmark error") : NSLocalizedString("Failed to add bookmark. Please try again.", comment: "Add bookmark error")
-                                toastType = .error
-                                
-                                // Auto-hide toast after 3 seconds
-                                DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                                    showToast = false
-                                }
+                                reportWriteFailure(wasBookmarked ? NSLocalizedString("Failed to remove bookmark. Please try again.", comment: "Remove bookmark error") : NSLocalizedString("Failed to add bookmark. Please try again.", comment: "Add bookmark error"))
                             }
                         }
                     }
@@ -585,19 +558,15 @@ struct TweetActionButtonsView: View {
             }
         }
         .overlay(
-            // Toast message overlay
+            // "Retweeting" toast; a failure goes to the global error alert instead.
             VStack {
                 Spacer()
-                if showToast || retweetStartToastID != nil {
-                    ToastView(
-                        message: retweetStartToastID == nil ? toastMessage : ToastView.retweetingMessage,
-                        type: retweetStartToastID == nil ? toastType : .info
-                    )
+                if retweetStartToastID != nil {
+                    ToastView(message: ToastView.retweetingMessage, type: .info)
                         .padding(.bottom, 40)
                         .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
             }
-            .animation(.easeInOut(duration: 0.3), value: showToast)
             .animation(.easeInOut(duration: 0.3), value: retweetStartToastID != nil)
         )
         .task(id: retweetStartToastID) {

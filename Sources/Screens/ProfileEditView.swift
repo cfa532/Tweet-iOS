@@ -15,7 +15,6 @@ struct ProfileEditView: View {
     var onSubmissionStateChange: ((Bool) -> Void)? = nil // Callback for submission state
     var onAvatarUploadStateChange: ((Bool) -> Void)? = nil // Callback for avatar upload state
     var onAvatarUploadSuccess: (() -> Void)? = nil // Callback for successful avatar upload
-    var onProfileUpdateFailure: ((String) -> Void)? = nil // Callback for profile update failure
 
     @State private var username: String = ""
     @State private var password: String = ""
@@ -52,12 +51,11 @@ struct ProfileEditView: View {
         case password, confirmPassword, alias, profile, hostId, cloudDrivePort, shareDomain
     }
 
-    init(onSubmit: @escaping (String, String?, String?, String?, String?, Int, String?) async throws -> Void, onSubmissionStateChange: ((Bool) -> Void)? = nil, onAvatarUploadStateChange: ((Bool) -> Void)? = nil, onAvatarUploadSuccess: (() -> Void)? = nil, onProfileUpdateFailure: ((String) -> Void)? = nil) {
+    init(onSubmit: @escaping (String, String?, String?, String?, String?, Int, String?) async throws -> Void, onSubmissionStateChange: ((Bool) -> Void)? = nil, onAvatarUploadStateChange: ((Bool) -> Void)? = nil, onAvatarUploadSuccess: (() -> Void)? = nil) {
         self.onSubmit = onSubmit
         self.onSubmissionStateChange = onSubmissionStateChange
         self.onAvatarUploadStateChange = onAvatarUploadStateChange
         self.onAvatarUploadSuccess = onAvatarUploadSuccess
-        self.onProfileUpdateFailure = onProfileUpdateFailure
     }
 
     private var shareDomainPlaceholder: String {
@@ -476,7 +474,7 @@ struct ProfileEditView: View {
                 } else {
                     let errorMessage = NSLocalizedString("Failed to upload avatar.", comment: "Avatar upload error")
                     await MainActor.run {
-                        showToastMessage(errorMessage, type: .error)
+                        reportWriteFailure(errorMessage)
                         isUploadingAvatar = false
                         onAvatarUploadStateChange?(false)
                         avatarUpdateTrigger += 1
@@ -485,7 +483,7 @@ struct ProfileEditView: View {
             } catch {
                 let errorMessage = ErrorMessageHelper.userFriendlyMessage(from: error)
                 await MainActor.run {
-                    showToastMessage(errorMessage, type: .error)
+                    reportWriteFailure(errorMessage)
                     isUploadingAvatar = false
                     onAvatarUploadStateChange?(false)
                     avatarUpdateTrigger += 1
@@ -600,14 +598,13 @@ struct ProfileEditView: View {
                     }
                 }
             } catch {
-                // Handle profile update failure with toast
+                // A failed save stays reported until the user closes it.
                 await MainActor.run {
                     // Migration errors already explain how to retry without losing the session.
                     let errorMessage = (error as NSError).domain == "ProfileHostIdMigration"
                         ? error.localizedDescription
                         : ErrorMessageHelper.userFriendlyMessage(from: error)
-                    showToastMessage(errorMessage, type: .error)
-                    onProfileUpdateFailure?(errorMessage)
+                    reportWriteFailure(errorMessage)
                     isSubmitting = false
                     onSubmissionStateChange?(false)
                 }

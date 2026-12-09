@@ -633,9 +633,6 @@ struct ProfileView: View {
             onAvatarUploadSuccess: {
                 showToastMessage(NSLocalizedString("Avatar updated successfully!", comment: "Avatar update success"), type: .success)
                 hproseInstance.objectWillChange.send()
-            },
-            onProfileUpdateFailure: { errorMessage in
-                showToastMessage(errorMessage, type: .error)
             }
         )
     }
@@ -942,7 +939,7 @@ struct ProfileView: View {
         } else {
             await MainActor.run {
                 setFollowingState(!optimisticFollowing)
-                showToastMessage(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"), type: .error)
+                reportWriteFailure(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"))
             }
         }
     }
@@ -1241,7 +1238,7 @@ struct ProfileView: View {
         } catch {
             // Show error message
             await MainActor.run {
-                showToastMessage(String(format: NSLocalizedString("Failed to block user: %@", comment: "Block user error message"), ErrorMessageHelper.userFriendlyMessage(from: error)), type: .error)
+                reportWriteFailure(String(format: NSLocalizedString("Failed to block user: %@", comment: "Block user error message"), ErrorMessageHelper.userFriendlyMessage(from: error)))
             }
         }
     }

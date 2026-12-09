@@ -82,14 +82,6 @@ struct TweetApp: App {
     @StateObject private var appState = AppState()
     @StateObject private var themeManager = ThemeManager.shared
     @StateObject private var orientationManager = OrientationManager.shared
-    @State private var globalAlert: ErrorAlert?
-    @State private var queuedGlobalAlerts: [ErrorAlert] = []
-
-    private struct ErrorAlert: Identifiable {
-        let id = UUID()
-        let message: String
-    }
-    
     @UIApplicationDelegateAdaptor(AppDelegate.self) var appDelegate
     
     init() {
@@ -134,15 +126,6 @@ struct TweetApp: App {
             .background(MacWindowConfiguration())
             .buttonStyle(.plain)
             #endif
-            .alert(item: $globalAlert) { alert in
-                Alert(title: Text("Error"), message: Text(alert.message), dismissButton: .default(Text("OK")))
-            }
-            .onChange(of: globalAlert?.id) { _, id in
-                // Keep the current error visible, then show the next after dismissal.
-                if id == nil, !queuedGlobalAlerts.isEmpty {
-                    globalAlert = queuedGlobalAlerts.removeFirst()
-                }
-            }
             .onReceive(NotificationCenter.default.publisher(for: .backgroundUploadFailed)) { notification in
                 presentError(notification, fallback: NSLocalizedString("Background upload failed.", comment: "Background upload error"))
             }
@@ -175,14 +158,54 @@ struct TweetApp: App {
     }
 
     private func presentError(_ notification: Notification, fallback: String) {
-        let alert = ErrorAlert(message: notification.userInfo?["error"] as? String ?? fallback)
-        if globalAlert == nil, queuedGlobalAlerts.isEmpty {
-            globalAlert = alert
-        } else {
-            queuedGlobalAlerts.append(alert)
-        }
+        GlobalErrorAlert.shared.present(notification.userInfo?["error"] as? String ?? fallback)
     }
-} 
+}
+
+/// Report a failed write (like, bookmark, retweet, pin, privacy, follow, block, profile save).
+/// A transient toast vanishes while the user may be looking elsewhere, leaving a change that
+/// silently did not happen; this alert stays until the user taps OK.
+@MainActor
+func reportWriteFailure(_ message: String) {
+    GlobalErrorAlert.shared.present(message)
+}
+
+/// App-wide error alert, one at a time, oldest first.
+///
+/// Presented with UIKit on the top-most view controller rather than with a SwiftUI `.alert`
+/// on the root view: a root alert cannot appear while a sheet or full-screen cover is up
+/// (Edit Profile, the media browser), so a failure reported from there would be lost.
+@MainActor
+final class GlobalErrorAlert {
+    static let shared = GlobalErrorAlert()
+    private var queue: [String] = []
+    private var isShowing = false
+
+    func present(_ message: String) {
+        queue.append(message)
+        showNextIfIdle()
+    }
+
+    private func showNextIfIdle() {
+        guard !isShowing, !queue.isEmpty,
+              var top = UIApplication.shared.topMostViewController else { return }
+        // A sheet on its way out cannot present; use the screen it is returning to.
+        while top.isBeingDismissed, let presenting = top.presentingViewController {
+            top = presenting
+        }
+        let alert = UIAlertController(
+            title: NSLocalizedString("Error", comment: "Error alert title"),
+            message: queue.removeFirst(),
+            preferredStyle: .alert
+        )
+        alert.addAction(UIAlertAction(title: NSLocalizedString("OK", comment: "OK button"), style: .default) { [weak self] _ in
+            self?.isShowing = false
+            self?.showNextIfIdle()
+        })
+        isShowing = true
+        top.present(alert, animated: true)
+    }
+}
 
 #if targetEnvironment(macCatalyst)
 /// Apply desktop window limits after SwiftUI attaches the root view to its scene.

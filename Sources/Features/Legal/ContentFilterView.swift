@@ -231,9 +231,7 @@ struct ContentFilterView: View {
                 
             } catch {
                 await MainActor.run {
-                    toastMessage = NSLocalizedString("Failed to apply filters", comment: "Filter error")
-                    toastType = .error
-                    showToast = true
+                    reportWriteFailure(NSLocalizedString("Failed to apply filters", comment: "Filter error"))
                 }
             }
         }
