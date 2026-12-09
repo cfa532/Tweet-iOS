@@ -924,9 +924,8 @@ class TweetBodyUIView: UIView {
     // are created fresh per call, contentFont/XTheme are thread-safe value types.
     /// Replaces the shared UILabel (TextKit2, main-thread-only) with a fresh NSLayoutManager
     /// (TextKit1) for truncation detection. All objects are created fresh — safe to call from
-    /// any thread concurrently. The "More..." insertion point may differ by ±1 character vs the
-    /// UILabel variant (TextKit1 vs TextKit2 line-break disagreement) — irrelevant for height,
-    /// and the attributed string is corrected by makeContentAttributedString on first cell display.
+    /// any thread concurrently. The resulting attributed string is cached for cell display,
+    /// so the complete localized suffix must fit within the preview's line limit.
     nonisolated static func makeContentAttributedStringBackground(content: String, availableWidth: CGFloat) -> NSAttributedString {
         let font = contentFont
         let maxLines = maxContentLines
@@ -970,25 +969,32 @@ class TweetBodyUIView: UIView {
             return makeFullContentAttributedString(content: layoutContent.text)
         }
 
-        let lastLineGlyphRange = lineGlyphRanges[min(maxLines - 1, lineGlyphRanges.count - 1)]
-        let lastLineCharRange = layoutManager.characterRange(forGlyphRange: lastLineGlyphRange, actualGlyphRange: nil)
-        let lastLineStart = lastLineCharRange.location
-
         let moreString = " " + NSLocalizedString("More...", comment: "")
-        let moreWidth = NSAttributedString(string: moreString, attributes: [.font: font]).size().width
-        let targetWidth = availableWidth - moreWidth - 2
-
-        var lo = lastLineStart
-        var hi = NSMaxRange(lastLineCharRange)
+        let characterBoundaries = Array(layoutContent.text.indices) + [layoutContent.text.endIndex]
+        var lo = 0
+        var hi = characterBoundaries.count - 1
+        // Shape the body and suffix together. Adding their standalone widths misses
+        // contextual CJK line breaks and can leave only part of "更多..." on line seven.
         while lo < hi {
             let mid = lo + (hi - lo + 1) / 2
-            let lastLineText = (layoutContent.text as NSString).substring(with: NSRange(location: lastLineStart, length: mid - lastLineStart))
-            let lineWidth = NSAttributedString(string: lastLineText, attributes: [.font: font]).size().width
-            if lineWidth <= targetWidth { lo = mid } else { hi = mid - 1 }
-        }
-        let trimEnd = lo
+            let candidate = String(layoutContent.text[..<characterBoundaries[mid]]) + moreString
+            textStorage.setAttributedString(NSAttributedString(string: candidate, attributes: textAttributes))
+            layoutManager.ensureLayout(for: textContainer)
 
-        var bodyText = (layoutContent.text as NSString).substring(to: trimEnd)
+            var candidateLineCount = 0
+            layoutManager.enumerateLineFragments(
+                forGlyphRange: layoutManager.glyphRange(for: textContainer)
+            ) { _, _, _, _, _ in
+                candidateLineCount += 1
+            }
+            if candidateLineCount <= maxLines {
+                lo = mid
+            } else {
+                hi = mid - 1
+            }
+        }
+
+        var bodyText = String(layoutContent.text[..<characterBoundaries[lo]])
         while bodyText.hasSuffix(" ") || bodyText.hasSuffix("\n") || bodyText.hasSuffix("\r") {
             bodyText = String(bodyText.dropLast())
         }
