@@ -1222,6 +1222,11 @@ public class LocalHTTPServer: @unchecked Sendable {
     // We now test ports by attempting to bind directly, which avoids the port release timing issue
     
     private func handleConnection(_ connection: NWConnection) {
+        // An NWConnection keeps its socket until cancel() is called, even after it fails.
+        // Paths that see a failed connection simply return, so release it here.
+        connection.stateUpdateHandler = { [weak connection] state in
+            if case .failed = state { connection?.cancel() }
+        }
         connection.start(queue: queue)
         receiveNextRequest(connection: connection)
     }
@@ -1298,12 +1303,14 @@ public class LocalHTTPServer: @unchecked Sendable {
 
         let lines = request.components(separatedBy: .newlines)
         guard let firstLine = lines.first else {
+            connection.cancel()
             completion()
             return
         }
         
         let components = firstLine.components(separatedBy: " ")
         guard components.count >= 3 else {
+            connection.cancel()
             completion()
             return
         }
@@ -2238,6 +2245,7 @@ public class LocalHTTPServer: @unchecked Sendable {
     ) {
         switch connection.state {
         case .cancelled, .failed:
+            connection.cancel()
             onConnectionDead?()
             completion?()
             return
@@ -2261,6 +2269,7 @@ public class LocalHTTPServer: @unchecked Sendable {
                         print("⚠️ [LocalHTTPServer] Failed to send file headers: \(error.localizedDescription)")
                     }
                     try? fileHandle.close()
+                    connection.cancel()
                     onConnectionDead?()
                     completion?()
                     return
@@ -2271,12 +2280,9 @@ public class LocalHTTPServer: @unchecked Sendable {
                     fileHandle: fileHandle,
                     remaining: fileSize
                 ) {
-                    connection.send(
-                        content: nil,
-                        contentContext: .defaultMessage,
-                        isComplete: true,
-                        completion: .contentProcessed { _ in completion?() }
-                    )
+                    // Connection: close. cancel() closes gracefully after the queued data.
+                    connection.cancel()
+                    completion?()
                 }
             })
         } catch {
@@ -2419,29 +2425,21 @@ public class LocalHTTPServer: @unchecked Sendable {
         // "Socket is not connected" warnings from the network framework.
         switch connection.state {
         case .cancelled, .failed:
+            connection.cancel()
             completion?()
             return
         default: break
         }
 
-        let headerData = buildHTTPHeaderData(statusCode: statusCode, headers: headers)
+        var allData = buildHTTPHeaderData(statusCode: statusCode, headers: headers)
+        if let body { allData.append(body) }
 
-        guard let body = body, !body.isEmpty else {
-            // Send headers only, then TCP FIN (Connection: close requires actual close).
-            connection.send(content: headerData, isComplete: false, completion: .contentProcessed { _ in
-                connection.send(content: nil, contentContext: .defaultMessage, isComplete: true,
-                               completion: .contentProcessed { _ in completion?() })
-            })
-            return
-        }
-
-        var allData = Data(headerData)
-        allData.append(body)
-
-        // Send headers + body, then TCP FIN (Connection: close requires actual close).
-        connection.send(content: allData, isComplete: false, completion: .contentProcessed { _ in
-            connection.send(content: nil, contentContext: .defaultMessage, isComplete: true,
-                           completion: .contentProcessed { _ in completion?() })
+        // Connection: close requires an actual close. An empty send with .defaultMessage
+        // does not end a TCP stream, and NWConnection holds its socket until cancel(), so
+        // every response left a socket open. cancel() closes gracefully after this data.
+        connection.send(content: allData, completion: .contentProcessed { _ in
+            connection.cancel()
+            completion?()
         })
     }
     
