@@ -11,6 +11,7 @@ import UIKit
 import SwiftUI
 import Combine
 import AVFoundation
+import os
 
 // MARK: - Video Cell State Machine
 
@@ -235,6 +236,8 @@ enum FeedVideoResumeStore {
 // MARK: - MediaCellUIView
 
 class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
+    /// Separate async acquisition from main-thread configuration/attachment in Instruments.
+    private static let playerSetupLog = OSLog(subsystem: "com.example.Tweet", category: "FeedPlayerSetup")
     private static var feedPlayerRebuildHistory: [String: [Date]] = [:]
     private static let maxFeedPlayerRebuildsPerWindow = 2
     private static let feedPlayerRebuildWindow: TimeInterval = 90
@@ -474,9 +477,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     /// Debounce task that delays player acquisition during fast scroll.
     /// Cancelled if the cell scrolls off-screen before the short acquisition grace elapses.
     private var playerAcquireDebounceTask: Task<Void, Never>?
-    /// Retry timer for a primary whose cold player acquisition was deferred because the
-    /// feed was still moving. See `deferPrimaryAcquireWhileScrolling`.
-    private var primaryAcquireRetryTask: Task<Void, Never>?
 
     /// Fallback task: if item.status stays .unknown after deferring to statusKVO,
     /// enable network and kick playback after a delay (same as deadlock fix).
@@ -671,7 +671,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         setupPlayerTask?.cancel()
         setupPlayerTask = nil
         playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
         playerAcquireDebounceTask = nil
         retryButton.isHidden = true
         replayButton.isHidden = true
@@ -1644,7 +1643,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                     return
                 }
                 self.playerAcquireDebounceTask?.cancel()
-                self.primaryAcquireRetryTask?.cancel()
                 self.playerAcquireDebounceTask = nil
                 if self.attachCachedPlayerIfAvailable(reason: "preloadNotification") {
                     return
@@ -1682,7 +1680,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         setupPlayerTask?.cancel()
         setupPlayerTask = nil
         playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
         playerAcquireDebounceTask = nil
         applyFeedMuteState(to: cachedPlayer, mid: mid)
 
@@ -1712,37 +1709,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         return (videoCoordinator ?? .shared).isFeedScrollTooFastForPlayerWork
     }
 
-    /// Creating an AVPlayer and attaching its layer costs 100–350ms of main-thread time.
-    /// `shouldDeferPlayerWorkForFastScroll` deliberately exempts the coordinator-selected
-    /// primary — but the primary is chosen as the TOPMOST visible video when scrolling
-    /// down, so the one video guaranteed to do this work mid-scroll was the only one with
-    /// no protection. That is the reported symptom exactly: jitter only when a tweet with
-    /// video moves up close to the top of the screen.
-    ///
-    /// Defers the COLD acquisition only. Every cheap path in handleCoordinatorPlayCommand
-    /// above this point — live handoff, cached player, replay seek — still runs
-    /// immediately, so a video whose player already exists starts with no delay.
-    ///
-    /// Retries itself rather than waiting to be re-driven by the coordinator, so a primary
-    /// can never end up permanently without a player if the scroll never formally stops.
-    private func deferPrimaryAcquireWhileScrolling() -> Bool {
-        guard (videoCoordinator ?? .shared).isFeedScrollTooFastForPlayerWork else {
-            primaryAcquireRetryTask?.cancel()
-            primaryAcquireRetryTask = nil
-            return false
-        }
-        guard primaryAcquireRetryTask == nil else { return true }
-
-        primaryAcquireRetryTask = Task { @MainActor [weak self] in
-            try? await Task.sleep(nanoseconds: 100_000_000)
-            guard let self else { return }
-            self.primaryAcquireRetryTask = nil
-            guard !Task.isCancelled, self.coordinatorWantsToPlay, self.isVisible else { return }
-            self.handleCoordinatorPlayCommand()
-        }
-        return true
-    }
-
     /// Diagnostic for the "second video stuck on a spinner" report. Runs once per spinner
     /// run that lasts 8s on a visible video cell, and records everything that decides
     /// whether the cell can still make progress.
@@ -1752,7 +1718,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         let isPrimary = videoIdentifier.map { coordinator.primaryVideoId == $0 } ?? false
         var line = "mid=\(attachment.mid.prefix(8)) type=\(attachment.type) idx=\(attachmentIndex) tweet=\((cellTweetId ?? "").prefix(8))"
         line += " state=\(videoCellState) primary=\(isPrimary) wantsPlay=\(coordinatorWantsToPlay) acquire=\(shouldAcquirePlayer)"
-        line += " player=\(player != nil) setupTask=\(setupPlayerTask != nil) debounce=\(playerAcquireDebounceTask != nil) primaryRetry=\(primaryAcquireRetryTask != nil)"
+        line += " player=\(player != nil) setupTask=\(setupPlayerTask != nil) debounce=\(playerAcquireDebounceTask != nil)"
         line += " cover=\(imageView.image != nil) rendered=\(hasRenderedFrameForCurrentPlayer) layerReady=\(videoPlayerView.isLayerReadyForDisplay)"
         line += " scrollIdle=\(coordinator.isFeedScrollIdle) tooFast=\(coordinator.isFeedScrollTooFastForPlayerWork) infra=\(AppDelegate.isVideoInfrastructureReady)"
         if let player {
@@ -1809,7 +1775,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                   let parentTweet = self.parentTweet else { return }
 
             // Skip if a player is already configured (coordinator may have acquired one
-            // during the 0.5s window). Without this guard, the debounce reconfigures
+            // while this task was waiting). Without this guard, the debounce reconfigures
             // an already-playing player — causing a playing→playerLoading state reset.
             guard self.player == nil, self.setupPlayerTask == nil else { return }
             self.acquirePlayer(attachment: att, url: url, parentTweet: parentTweet)
@@ -1920,7 +1886,11 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         let expectedMid = attachment.mid
 
         setupPlayerTask?.cancel()
+        let setupLog = Self.playerSetupLog
         setupPlayerTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let signpostID = OSSignpostID(log: setupLog)
+            os_signpost(.begin, log: setupLog, name: "AcquireFeedPlayer", signpostID: signpostID)
+            defer { os_signpost(.end, log: setupLog, name: "AcquireFeedPlayer", signpostID: signpostID) }
             do {
                 try Task.checkCancellation()
                 let playerItem = try await SharedAssetCache.shared.getOrCreatePlayerItem(
@@ -2274,7 +2244,11 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         setupPlayerTask?.cancel()
         let logPfx = logPrefix
         print("\(logPfx) 🔍 acquirePlayerAsync: creating Task for \(expectedMid)")
+        let setupLog = Self.playerSetupLog
         setupPlayerTask = Task.detached(priority: .userInitiated) { [weak self] in
+            let signpostID = OSSignpostID(log: setupLog)
+            os_signpost(.begin, log: setupLog, name: "AcquireFeedPlayer", signpostID: signpostID)
+            defer { os_signpost(.end, log: setupLog, name: "AcquireFeedPlayer", signpostID: signpostID) }
             do {
                 if Task.isCancelled {
                     print("\(logPfx) 🔍 acquirePlayerAsync Task: cancelled before start")
@@ -2349,6 +2323,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     private func configurePlayer(_ newPlayer: AVPlayer) {
         guard (attachment?.mid) != nil else { return }
+
+        let signpostID = OSSignpostID(log: Self.playerSetupLog)
+        os_signpost(.begin, log: Self.playerSetupLog, name: "ConfigureFeedPlayer", signpostID: signpostID)
+        defer { os_signpost(.end, log: Self.playerSetupLog, name: "ConfigureFeedPlayer", signpostID: signpostID) }
 
         preparePlayerForConfiguration(newPlayer)
         registerFirstFrameCallback(newPlayer)
@@ -2601,6 +2579,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     /// Attach player to the AVPlayerLayer, suppressing implicit CALayer animations.
     private func attachPlayerToLayer(_ newPlayer: AVPlayer) {
         guard !videoPlayerView.isShowingPlayer(newPlayer) else { return }
+
+        let signpostID = OSSignpostID(log: Self.playerSetupLog)
+        os_signpost(.begin, log: Self.playerSetupLog, name: "AttachFeedPlayerLayer", signpostID: signpostID)
+        defer { os_signpost(.end, log: Self.playerSetupLog, name: "AttachFeedPlayerLayer", signpostID: signpostID) }
         CATransaction.begin()
         CATransaction.setDisableActions(true)
         videoPlayerView.setPlayer(newPlayer)
@@ -3614,7 +3596,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             if self.player == nil,
                setupPlayerTask == nil,
                let context = currentVideoContext(requireLoadableVisibleVideo: true) {
-                guard !deferPrimaryAcquireWhileScrolling() else { return }
+                // Primary playback acquires immediately, regardless of feed scroll velocity.
                 acquirePlayer(
                     attachment: context.attachment,
                     url: context.url,
@@ -4570,7 +4552,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
     private func detachFinishedPlayer(for mid: String) {
         playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
         playerAcquireDebounceTask = nil
         setupPlayerTask?.cancel()
         setupPlayerTask = nil
@@ -5634,7 +5615,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                     // The visible feed player may be borrowed by detail, but feed-only
                     // acquisition work must not land after ownership has transferred.
                     playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
                     playerAcquireDebounceTask = nil
                     setupPlayerTask?.cancel()
                     setupPlayerTask = nil
@@ -5687,7 +5667,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
             // Cancel in-flight player acquisition task
             playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
             playerAcquireDebounceTask = nil
             setupPlayerTask?.cancel()
             setupPlayerTask = nil
@@ -6351,7 +6330,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
 
         // Cancel any pending debounce — prevents player acquisition after cleanup.
         playerAcquireDebounceTask?.cancel()
-        primaryAcquireRetryTask?.cancel()
         playerAcquireDebounceTask = nil
 
         let hasWork =

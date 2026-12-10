@@ -145,11 +145,11 @@ struct VideoPlaybackInfo: Equatable {
 
 /// Coordinates video playback with topmost video selection
 /// Behavior:
-/// 1. Play topmost video on screen immediately (no survey phase)
+/// 1. Play a primary candidate after it remains eligible for 0.2 seconds
 /// 2. Monitor scroll position during playback
 /// 3. When current video drops below the playback threshold, switch to the next playable video if available
 /// 4. When video finishes, move to next visible video
-/// 5. Moving-viewport primary selection debounce: 0.2s
+/// Playback decisions use media visibility, regardless of scroll state.
 @MainActor
 class VideoPlaybackCoordinator: ObservableObject {
     static let shared = VideoPlaybackCoordinator()
@@ -175,7 +175,7 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// Flag to preserve state on foreground (cleared on explicit scroll)
     private var shouldPreserveStateOnForeground = false
 
-    /// Temporarily set during notifyPrimaryVideoFailed() to prevent re-picking the same video
+    /// Exclude a failed primary until a replacement starts or the failed cell leaves the start band.
     private var failedPrimaryIdentifier: String?
 
     /// Video that finished playing (including mismatch timeout) — skip in identifyPrimaryVideo
@@ -184,14 +184,6 @@ class VideoPlaybackCoordinator: ObservableObject {
     
     /// Timestamp when primary video was last switched (to prevent immediate re-switching)
     private var lastPrimarySwitchTime: Date?
-
-    /// Identifier + timestamp of the last reassert-on-scroll-stop resend, so overlapping
-    /// scroll-settle triggers (scrollViewDidEndDragging, scrollViewDidEndDecelerating, and
-    /// scheduleVideoVisibilityRefresh's own scroll-stop retry) don't each independently
-    /// re-send a live play command to the same already-playing cell.
-    private var lastReassertedPrimaryId: String?
-    private var lastReassertTime: Date?
-
 
     /// Visible tweet IDs (updated by scroll tracking)
     private var visibleTweetIds: Set<String> = []
@@ -207,10 +199,6 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// Media cells visible enough for the current primary video to keep playing.
     /// New primary candidates still use onScreenMediaCells, which is the 50% start threshold.
     private var continuePlaybackMediaCells: Set<String> = []
-
-    /// Current primary excluded after it drops below the continue threshold.
-    /// Prevents immediate reselection of the same outgoing video during layout churn.
-    private var primaryBelowContinueIdentifier: String?
 
     /// All videos in the app (ordered by feed, then attachmentIndex).
     private var allVideos: [VideoPlaybackInfo] = []
@@ -304,33 +292,11 @@ class VideoPlaybackCoordinator: ObservableObject {
     
     /// Debounced restart after an overlay is dismissed.
     private nonisolated(unsafe) var overlayUncoverPlaybackTimer: Timer?
-    private nonisolated(unsafe) var primarySelectionWorkItem: DispatchWorkItem?
-    private var primarySelectionGeneration = 0
-    /// Identifier the currently-pending primarySelectionWorkItem was scheduled for, so
-    /// repeated scheduleStartPrimary() calls for the SAME candidate (e.g. one per
-    /// scrollViewDidScroll tick) don't keep resetting its confirmation timer.
+
+    /// A candidate must remain eligible for this window in every scroll state.
+    private nonisolated(unsafe) var primarySelectionTimer: Timer?
     private var pendingPrimarySelectionIdentifier: String?
-    private let primarySelectionDebounceDelay: TimeInterval = 0.20
-
-    /// Confirmation window used when a primary candidate is identified while the user is
-    /// still actively dragging (finger down), rather than during deceleration-settling or
-    /// a hard scroll-stop. Longer than primarySelectionDebounceDelay because a fast fling
-    /// can cross several videos' visibility thresholds in quick succession — this window
-    /// exists specifically to avoid committing to (playing/preloading/demoting others for)
-    /// a candidate that's about to be scrolled past a moment later.
-    private let primarySelectionActiveDragDelay: TimeInterval = 0.5
-
-    /// Debounced demotion of the active-scroll primary once it appears to have left
-    /// onScreenMediaCells. onScreenMediaCells uses the same ~50% visibility threshold as
-    /// selection, and during a fling a video's measured ratio can flicker across that
-    /// boundary between consecutive throttled viewport updates even though it never truly
-    /// left the screen — demoting (and thus stopping/restarting) on a single observation
-    /// caused the same video to be selected as primary twice in a row moments apart
-    /// (stop → immediately restart), a visible playback hitch. Confirm the miss survives
-    /// one grace window before actually stopping it.
-    private nonisolated(unsafe) var pendingDemotionWorkItem: DispatchWorkItem?
-    private var pendingDemotionIdentifier: String?
-    private let primaryDemotionGraceDelay: TimeInterval = 0.3
+    private let primarySelectionDelay: TimeInterval = 0.2
 
     /// Cached feed-visible videos (computed from visibleTweetIds + allVideos).
     /// Only includes videos that can actually appear in `MediaGridView` (first 4 attachments).
@@ -449,8 +415,7 @@ class VideoPlaybackCoordinator: ObservableObject {
 
         // Invalidate timers
         overlayUncoverPlaybackTimer?.invalidate()
-        primarySelectionWorkItem?.cancel()
-        pendingDemotionWorkItem?.cancel()
+        primarySelectionTimer?.invalidate()
     }
     
     private func handleOverlayCoverageChanged(isCovered: Bool?, source: String?) {
@@ -461,11 +426,9 @@ class VideoPlaybackCoordinator: ObservableObject {
         // Cancel any pending "resume after overlay" timer.
         overlayUncoverPlaybackTimer?.invalidate()
         overlayUncoverPlaybackTimer = nil
-        if isCovered {
-            cancelPendingPrimarySelection()
-        }
         
         if isCovered {
+            cancelPendingPrimarySelection()
             // Fullscreen owns playback exclusively. Its video list is captured
             // before coverage begins, so feed players can be stopped here.
             if source != "LoginView" {
@@ -510,6 +473,7 @@ class VideoPlaybackCoordinator: ObservableObject {
     @objc private func handleAppDidEnterBackground() {
         // If we have active playback state, preserve it on foreground
         // This flag will be cleared if user explicitly scrolls
+        cancelPendingPrimarySelection()
         if phase != .idle {
             shouldPreserveStateOnForeground = true
         }
@@ -538,10 +502,9 @@ class VideoPlaybackCoordinator: ObservableObject {
         // manage onScreenMediaCells. Otherwise off-screen cells get selected as primary.
         //
         // At app start, cells register AFTER the initial updateVisibleTweetsForVideoPlayback().
-        // Use scheduleStartPrimary so idle feeds start immediately and moving feeds
-        // select after the short primary debounce.
+        // Confirm a visible candidate once its delegate is available, even while scrolling.
         if phase == .idle {
-            scheduleStartPrimary()
+            startPrimaryPlaybackIfNeeded()
         }
     }
 
@@ -678,7 +641,6 @@ class VideoPlaybackCoordinator: ObservableObject {
             // Clear caches when video list is rebuilt
             self.cachedVisibilityRatios.removeAll()
             self.clearPreloadedTracking()
-            self.primaryBelowContinueIdentifier = nil
 
             // Store tweet list for embedded tweet lookup
             self.currentTweets = pinnedTweets + tweets
@@ -692,7 +654,7 @@ class VideoPlaybackCoordinator: ObservableObject {
             // is not permanently excluded from autoplay selection when the feed returns to foreground.
             if self.phase == .idle && !self.visibleVideos.isEmpty && !self.isPlaybackSuppressedByOverlay {
                 self.clearFinishedAutoplayGateForForeground()
-                self.scheduleStartPrimary()
+                self.startPrimaryPlaybackIfNeeded()
             }
 
             // NOTE: Directional preloading is intentionally started only after
@@ -873,9 +835,8 @@ class VideoPlaybackCoordinator: ObservableObject {
               continuePlaybackMediaCells != continuePlaybackIdentifiers else { return }
         onScreenMediaCells = identifiers
         continuePlaybackMediaCells = continuePlaybackIdentifiers
-        if let excluded = primaryBelowContinueIdentifier,
-           continuePlaybackIdentifiers.contains(excluded) || !identifiers.contains(excluded) {
-            primaryBelowContinueIdentifier = nil
+        if let failedId = failedPrimaryIdentifier, !identifiers.contains(failedId) {
+            failedPrimaryIdentifier = nil
         }
         invalidateVisibleVideoCache()
     }
@@ -885,8 +846,7 @@ class VideoPlaybackCoordinator: ObservableObject {
         let currentVisibleIdentifiers = onScreenMediaCells
         let primaryDroppedBelowContinueThreshold: Bool = {
             guard phase == .primaryPlaying,
-                  let primaryId = primaryVideoId,
-                  currentVisibleIdentifiers.contains(primaryId) else {
+                  let primaryId = primaryVideoId else {
                 return false
             }
             return !continuePlaybackMediaCells.contains(primaryId)
@@ -902,13 +862,12 @@ class VideoPlaybackCoordinator: ObservableObject {
             return
         }
 
-        // While the user is actively scrolling, keep the current primary alive.
-        // (identifyPrimaryVideoDuringActiveScroll handles early candidate identification
-        // separately, without preempting a healthy playing primary — see its doc comment.)
-        guard !isScrolling else { return }
-
-        // Stop all videos if none are visible
-        if currentVisibleIdentifiers.isEmpty {
+        // The active primary may continue below the start threshold, even when no
+        // new candidate is eligible. Only stop it below the continuation threshold.
+        let hasContinuingPrimary = phase == .primaryPlaying && primaryVideoId.map {
+            continuePlaybackMediaCells.contains($0)
+        } == true
+        if currentVisibleIdentifiers.isEmpty && !hasContinuingPrimary {
             if phase == .primaryPlaying, let primaryId = primaryVideoId {
                 // Stop the primary so audio doesn't leak off-screen.
                 if let primary = allVideos.first(where: { $0.identifier == primaryId }) {
@@ -957,9 +916,14 @@ class VideoPlaybackCoordinator: ObservableObject {
                     }
                 }
 
-                let stillVisibleMids = Set(visibleVideos.map { $0.videoMid })
+                var stillVisibleMids = Set(visibleVideos.map { $0.videoMid })
+                if hasContinuingPrimary,
+                   let primary = allVideos.first(where: { $0.identifier == primaryVideoId }) {
+                    stillVisibleMids.insert(primary.videoMid)
+                }
 
                 for identifier in identifiersToStop {
+                    if identifier == primaryVideoId, hasContinuingPrimary { continue }
                     cachedVisibilityRatios.removeValue(forKey: identifier)
 
                     guard let video = allVideos.first(where: { $0.identifier == identifier }) else { continue }
@@ -975,8 +939,7 @@ class VideoPlaybackCoordinator: ObservableObject {
             }
         }
 
-        // Primary selection: start and continuation use the same threshold so
-        // startup/layout samples cannot start, stop, then reselect one cell.
+        // Retain the active primary down to 40%; replacements must reach 50%.
         if visibilityChanged && !currentVisibleIdentifiers.isEmpty {
             if phase == .primaryPlaying,
                let primaryId = primaryVideoId,
@@ -986,7 +949,7 @@ class VideoPlaybackCoordinator: ObservableObject {
                     phase = .idle
                     currentlyPlayingVideoIds.removeAll()
                     primaryVideoId = nil
-                    scheduleStartPrimary()
+                    startPrimaryPlaybackIfNeeded()
                 }
                 // else: primary still healthy and visible — do nothing
                 previousVisibleIdentifiers = currentVisibleIdentifiers
@@ -994,20 +957,16 @@ class VideoPlaybackCoordinator: ObservableObject {
                 if phase == .primaryPlaying,
                    let primaryId = primaryVideoId {
                     stopPrimaryVideo(identifier: primaryId)
-                    if currentVisibleIdentifiers.contains(primaryId),
-                       !continuePlaybackMediaCells.contains(primaryId) {
-                        primaryBelowContinueIdentifier = primaryId
-                    }
                 }
                 // Primary's cell dropped below continuation threshold, disappeared, or phase is idle.
                 phase = .idle
                 currentlyPlayingVideoIds.removeAll()
                 primaryVideoId = nil
-                scheduleStartPrimary()
+                startPrimaryPlaybackIfNeeded()
                 previousVisibleIdentifiers = currentVisibleIdentifiers
             }
         } else if phase == .idle && !currentVisibleIdentifiers.isEmpty {
-            scheduleStartPrimary()
+            startPrimaryPlaybackIfNeeded()
             previousVisibleIdentifiers = currentVisibleIdentifiers
         } else {
             previousVisibleIdentifiers = currentVisibleIdentifiers
@@ -1043,7 +1002,6 @@ class VideoPlaybackCoordinator: ObservableObject {
             if primaryVideoId == identifier {
                 primaryVideoId = nil
                 phase = .idle
-                primaryBelowContinueIdentifier = onScreenMediaCells.contains(identifier) ? identifier : nil
                 print("🎬 [COORD] \(reason): stopped primary \(shortMID(video.videoMid)) below visibility threshold")
             } else {
                 print("🎬 [COORD] \(reason): stopped non-primary \(shortMID(video.videoMid)) below visibility threshold")
@@ -1066,8 +1024,8 @@ class VideoPlaybackCoordinator: ObservableObject {
         // Clear state
         currentlyPlayingVideoIds.removeAll()
         primaryVideoId = nil
+        failedPrimaryIdentifier = nil
         finishedPrimaryIdentifier = nil
-        primaryBelowContinueIdentifier = nil
         phase = .idle
         LocalHTTPServer.shared.clearPrimaryRestriction()
         // Clear previous visible identifiers so next updateVisibleTweets sees a change.
@@ -1090,9 +1048,6 @@ class VideoPlaybackCoordinator: ObservableObject {
         overlayUncoverPlaybackTimer?.invalidate()
         overlayUncoverPlaybackTimer = nil
         cancelPendingPrimarySelection()
-        pendingDemotionWorkItem?.cancel()
-        pendingDemotionWorkItem = nil
-        pendingDemotionIdentifier = nil
         cancelActiveAsyncTasks()
 
         let preservedIdentifiers = Set(
@@ -1134,14 +1089,11 @@ class VideoPlaybackCoordinator: ObservableObject {
 
         // Temporarily exclude the failed video so identifyPrimaryVideo() doesn't re-pick it.
         // This prevents: fail → coordinator picks same video → retry → fail → infinite loop.
-        // The exclusion is cleared on next scroll (updateVisibleTweets) or when the cell
-        // becomes visible again after scrolling out.
+        // Clear the exclusion when a replacement starts or this cell leaves the start band.
         failedPrimaryIdentifier = identifier
 
-        // Pick a new primary from remaining visible videos when the scroll lane is quiet.
-        scheduleStartPrimary()
-
-        failedPrimaryIdentifier = nil
+        // Keep the failed candidate excluded through the replacement's debounce.
+        startPrimaryPlaybackIfNeeded()
     }
 
     /// Called by media cells when a video becomes ready to play (item readyToPlay or first frame).
@@ -1150,7 +1102,7 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// fires to re-evaluate — the newly-ready video can now become the primary.
     func requestStartPlaybackIfIdle() {
         guard phase == .idle else { return }
-        scheduleStartPrimary()
+        startPrimaryPlaybackIfNeeded()
     }
 
     /// Clear the temporary finished gate when the same video is actively playing again.
@@ -1191,23 +1143,8 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// If coordinator thinks primary is playing but it's actually stuck, resets and restarts.
     func requestStartPlaybackIfStalled(requesterIdentifier: String? = nil) {
         if phase == .idle {
-            // While actively scrolling, route through the same active-scroll confirmation
-            // window as identifyPrimaryVideoDuringActiveScroll (0.5s, candidate-deduped)
-            // instead of scheduleStartPrimary's shorter default debounce (0.2s). Before the
-            // fix that lets `phase` correctly go idle mid-scroll when the primary scrolls
-            // fully off-screen, phase was pinned at .primaryPlaying for virtually the whole
-            // gesture, so this "cell became ready, is anyone idle?" safety net rarely mattered
-            // mid-scroll. Now that phase goes idle more readily during scroll, every cell's
-            // player-ready callback landing here would otherwise re-trigger a primary switch
-            // on the shorter, uncoordinated timer — causing more frequent player attach/pause
-            // churn while still actively scrolling than intended.
-            if isScrolling {
-                print("🎬 [COORD] stallCheck: phase is idle (scrolling), deferring to active-scroll selection")
-                identifyPrimaryVideoDuringActiveScroll()
-                return
-            }
-            print("🎬 [COORD] stallCheck: phase is idle, scheduling primary")
-            scheduleStartPrimary()
+            print("🎬 [COORD] stallCheck: phase is idle, starting primary")
+            startPrimaryPlaybackIfNeeded()
             return
         }
         guard phase == .primaryPlaying, let primaryId = primaryVideoId else { return }
@@ -1216,8 +1153,7 @@ class VideoPlaybackCoordinator: ObservableObject {
             return
         }
 
-        guard onScreenMediaCells.contains(primaryId),
-              continuePlaybackMediaCells.contains(primaryId) else {
+        guard continuePlaybackMediaCells.contains(primaryId) else {
             return
         }
 
@@ -1232,7 +1168,7 @@ class VideoPlaybackCoordinator: ObservableObject {
             phase = .idle
             currentlyPlayingVideoIds.removeAll()
             primaryVideoId = nil
-            scheduleStartPrimary()
+            startPrimaryPlaybackIfNeeded()
             return
         }
         if delegate.isActuallyPlaying {
@@ -1260,7 +1196,7 @@ class VideoPlaybackCoordinator: ObservableObject {
         phase = .idle
         currentlyPlayingVideoIds.removeAll()
         primaryVideoId = nil
-        scheduleStartPrimary()
+        startPrimaryPlaybackIfNeeded()
     }
 
     /// Re-issue or rebuild playback for the visible primary when returning to the feed.
@@ -1281,7 +1217,6 @@ class VideoPlaybackCoordinator: ObservableObject {
         primaryVideoId = nil
         failedPrimaryIdentifier = nil
         finishedPrimaryIdentifier = nil
-        primaryBelowContinueIdentifier = nil
         phase = .idle
         cancelPendingPrimarySelection()
 
@@ -1489,61 +1424,8 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// Tracks only the next videos in the scroll direction so stale preloads are easy to cancel.
     func performPreloadOnScrollStop() {
         onScrollStopped()
-        // Re-evaluate primary from scratch after each scroll gesture. Clearing
-        // primaryBelowContinueIdentifier lets the topmost visible video win after
-        // an explicit scroll stop even if it previously fell below the threshold.
-        primaryBelowContinueIdentifier = nil
         promoteForegroundVisibleMedia(reason: "scroll stop")
-        reconcilePlaybackForCurrentVisibility()
-        if !reassertRetainedPrimaryOnScrollStop(),
-           phase == .idle && !visibleVideos.isEmpty {
-            scheduleStartPrimary()
-        }
         refreshDirectionalPreloads(reason: "scroll stop", throttle: false)
-    }
-
-    /// Scroll stop is a hard settle point. If the same primary is still qualified,
-    /// re-send its play command so a reused or paused cell can resume immediately.
-    private func reassertRetainedPrimaryOnScrollStop() -> Bool {
-        guard AppDelegate.isVideoInfrastructureReady,
-              !isPlaybackSuppressedByOverlay,
-              isFeedVisible,
-              phase == .primaryPlaying,
-              let primaryId = primaryVideoId,
-              onScreenMediaCells.contains(primaryId),
-              continuePlaybackMediaCells.contains(primaryId),
-              let primary = allVideos.first(where: { $0.identifier == primaryId }) else {
-            return false
-        }
-
-        guard let delegate = delegate(forIdentifier: primaryId) else {
-            print("🎬 [COORD] scrollStop: retained primary \(shortIdent(primaryId)) lost delegate; restarting selection")
-            phase = .idle
-            currentlyPlayingVideoIds.removeAll()
-            primaryVideoId = nil
-            scheduleStartPrimary()
-            return true
-        }
-
-        // scrollViewDidEndDragging, scrollViewDidEndDecelerating, and every scroll-stop
-        // retry scheduled by scheduleVideoVisibilityRefresh after a structural table
-        // update (pagination append, trim, etc.) can all land within the same settle
-        // window. Without this guard each one independently re-sends shouldPlayVideo to
-        // the same already-playing cell, which was showing up as a visible glitch/jump.
-        if lastReassertedPrimaryId == primaryId,
-           let lastReassertTime, Date().timeIntervalSince(lastReassertTime) < 0.5 {
-            return true
-        }
-        lastReassertedPrimaryId = primaryId
-        lastReassertTime = Date()
-
-        cancelPendingPrimarySelection()
-        currentlyPlayingVideoIds = [primaryId]
-        cachedVisibilityRatios[primaryId] = 0.7
-        LocalHTTPServer.shared.setPrimaryMediaID(primary.videoMid)
-        delegate.shouldPlayVideo(withMid: primary.videoMid)
-        print("🎬 [COORD] scrollStop: reasserted primary \(shortMID(primary.videoMid))")
-        return true
     }
 
     func canRunDirectionalPreloads() -> Bool {
@@ -1803,137 +1685,40 @@ class VideoPlaybackCoordinator: ObservableObject {
     }
 
     private func cancelPendingPrimarySelection() {
-        primarySelectionGeneration += 1
-        primarySelectionWorkItem?.cancel()
-        primarySelectionWorkItem = nil
+        primarySelectionTimer?.invalidate()
+        primarySelectionTimer = nil
         pendingPrimarySelectionIdentifier = nil
     }
 
-    /// Schedule primary video playback.
-    /// Fast path: idle table -> play immediately. While the table is moving, debounce
-    /// candidate selection so a nearly-settled viewport can still pick the right primary.
-    /// `debounceDelay` lets callers use a longer confirmation window (e.g. while the user
-    /// is still actively dragging — see identifyPrimaryVideoDuringActiveScroll) than the
-    /// default deceleration-settling/scroll-stop debounce.
-    private func scheduleStartPrimary(debounceDelay: TimeInterval? = nil) {
-        guard phase == .idle, let candidate = identifyPrimaryVideo() else {
+    /// Confirm candidate identity for 0.2s without waiting for scrolling to stop.
+    /// Repeated samples of the same candidate must not postpone its confirmation.
+    private func startPrimaryPlaybackIfNeeded() {
+        guard phase == .idle,
+              AppDelegate.isVideoInfrastructureReady,
+              isFeedVisible,
+              !isPlaybackSuppressedByOverlay,
+              overlayUncoverPlaybackTimer == nil,
+              let candidate = identifyPrimaryVideo() else {
             cancelPendingPrimarySelection()
             return
         }
+        guard pendingPrimarySelectionIdentifier != candidate.identifier else { return }
 
-        // If the table is not moving, there is no visibility churn to absorb.
-        // Start immediately so scroll-stop autoplay feels responsive.
-        if isTableViewScrollIdle {
-            cancelPendingPrimarySelection()
-            startPrimaryVideoPlayback()
-            return
-        }
-
-        // Don't reset an already-running confirmation timer for the same candidate.
-        // Callers like identifyPrimaryVideoDuringActiveScroll invoke this on every
-        // scrollViewDidScroll tick during a drag, even when the candidate hasn't
-        // changed — restarting the timer every call would mean it never fires until
-        // motion stops completely for a full debounce window, defeating the point of
-        // identifying a primary mid-drag.
-        if primarySelectionWorkItem != nil, pendingPrimarySelectionIdentifier == candidate.identifier {
-            return
-        }
-
+        cancelPendingPrimarySelection()
         pendingPrimarySelectionIdentifier = candidate.identifier
-        primarySelectionGeneration += 1
-        let generation = primarySelectionGeneration
-        primarySelectionWorkItem?.cancel()
-
-        let delay = debounceDelay ?? primarySelectionDebounceDelay
-        let workItem = DispatchWorkItem { [weak self] in
-            Task { @MainActor [weak self] in
-                guard let self,
-                      self.primarySelectionGeneration == generation,
-                      self.phase == .idle,
-                      let confirmedCandidate = self.identifyPrimaryVideo(),
-                      confirmedCandidate.identifier == candidate.identifier else {
-                    return
-                }
-                self.primarySelectionWorkItem = nil
+        let timer = Timer(timeInterval: primarySelectionDelay, repeats: false) { [weak self] _ in
+            // Installed on the main run loop in common modes so it also fires during tracking.
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                self.primarySelectionTimer = nil
                 self.pendingPrimarySelectionIdentifier = nil
-                // identifyPrimaryVideo() only requires onScreenMediaCells membership
-                // (the start threshold). During a fast fling this candidate can have
-                // been picked while still comfortably visible, then by the time this
-                // confirmation timer fires (up to primarySelectionActiveDragDelay
-                // later) already dropped below the continue threshold — starting it
-                // now would just mean an immediate enforcePrimaryVisibilityThreshold
-                // stop the instant scroll settles, i.e. play-then-instantly-stop
-                // right as its cell crosses the viewport edge. Skip; the next
-                // viewport pass will pick a candidate with more margin.
-                guard self.continuePlaybackMediaCells.contains(confirmedCandidate.identifier) else {
-                    return
-                }
+                guard self.phase == .idle,
+                      self.identifyPrimaryVideo()?.identifier == candidate.identifier else { return }
                 self.startPrimaryVideoPlayback()
             }
         }
-        primarySelectionWorkItem = workItem
-        DispatchQueue.main.asyncAfter(deadline: .now() + delay, execute: workItem)
-    }
-
-    /// Identify a primary candidate as soon as it crosses the visibility threshold during
-    /// ACTIVE dragging (finger still down) instead of waiting for the scroll to stop or
-    /// even settle into deceleration. Only identification happens immediately here —
-    /// starting playback and preloading (in startPrimaryVideoPlayback) are withheld behind
-    /// scheduleStartPrimary's confirmation timer (primarySelectionActiveDragDelay, 0.5s),
-    /// and only committed if the same candidate still qualifies once the timer fires.
-    ///
-    /// Deliberately requires phase == .idle (enforced inside scheduleStartPrimary via its
-    /// own guard): a healthy currently-playing primary is never preempted by a new
-    /// candidate merely crossing the threshold — "keep the current primary alive while
-    /// actively scrolling" (see reconcilePlaybackForCurrentVisibility) still applies, so
-    /// other videos are never demoted to non-primary just because a candidate appeared.
-    /// They're only demoted once this candidate is confirmed and startPrimaryVideoPlayback
-    /// actually runs.
-    func identifyPrimaryVideoDuringActiveScroll() {
-        guard isScrolling, !onScreenMediaCells.isEmpty else { return }
-
-        // reconcilePlaybackForCurrentVisibility — the only thing that would normally
-        // notice the current primary scrolling off-screen and reset phase back to .idle
-        // — is intentionally skipped for the whole gesture while isScrolling is true
-        // ("keep the current primary alive during active scroll"). But once the primary
-        // is genuinely gone (not merely below the continue threshold — fully outside
-        // onScreenMediaCells, so it can't come back this gesture), leaving `phase` stuck
-        // at .primaryPlaying for a now-invisible video blocks this function's own
-        // `phase == .idle` precondition for the rest of the scroll. Demote it (debounced,
-        // see primaryDemotionGraceDelay) so a new candidate can still be identified and
-        // confirmed before the scroll stops.
-        if phase == .primaryPlaying, let primaryId = primaryVideoId {
-            if onScreenMediaCells.contains(primaryId) {
-                if pendingDemotionIdentifier == primaryId {
-                    pendingDemotionWorkItem?.cancel()
-                    pendingDemotionWorkItem = nil
-                    pendingDemotionIdentifier = nil
-                }
-            } else if pendingDemotionIdentifier != primaryId {
-                pendingDemotionWorkItem?.cancel()
-                pendingDemotionIdentifier = primaryId
-                let workItem = DispatchWorkItem { [weak self] in
-                    guard let self else { return }
-                    self.pendingDemotionWorkItem = nil
-                    guard self.pendingDemotionIdentifier == primaryId else { return }
-                    self.pendingDemotionIdentifier = nil
-                    guard self.phase == .primaryPlaying,
-                          self.primaryVideoId == primaryId,
-                          !self.onScreenMediaCells.contains(primaryId) else { return }
-                    print("🎬 [COORD] activeScroll: demoting \(self.shortIdent(primaryId)) (still absent from onScreenMediaCells after \(self.primaryDemotionGraceDelay)s grace)")
-                    self.stopPrimaryVideo(identifier: primaryId)
-                    self.phase = .idle
-                    self.currentlyPlayingVideoIds.removeAll()
-                    self.primaryVideoId = nil
-                    self.scheduleStartPrimary(debounceDelay: self.primarySelectionActiveDragDelay)
-                }
-                pendingDemotionWorkItem = workItem
-                DispatchQueue.main.asyncAfter(deadline: .now() + primaryDemotionGraceDelay, execute: workItem)
-            }
-        }
-
-        guard phase == .idle else { return }
-        scheduleStartPrimary(debounceDelay: primarySelectionActiveDragDelay)
+        primarySelectionTimer = timer
+        RunLoop.main.add(timer, forMode: .common)
     }
 
     /// Start primary video playback — play topmost video immediately.
@@ -1987,8 +1772,9 @@ class VideoPlaybackCoordinator: ObservableObject {
             return
         }
 
-        print("🎬 [COORD] startPrimary: selected \(shortMID(primary.videoMid)) (onScreen=\(onScreenCount), visible=\(visibleCount), scrollDown=\(scrollDirection))")
         cancelPendingPrimarySelection()
+        failedPrimaryIdentifier = nil
+        print("🎬 [COORD] startPrimary: selected \(shortMID(primary.videoMid)) (onScreen=\(onScreenCount), visible=\(visibleCount), scrollDown=\(scrollDirection))")
 
         // Stop the previous primary video if different
         let previousPrimaryId = primaryVideoId
@@ -2051,22 +1837,15 @@ class VideoPlaybackCoordinator: ObservableObject {
 
         // visibleVideos is derived from onScreenMediaCells, the 50% start threshold; pick first candidate with a delegate.
         // Skip failedPrimaryIdentifier and finishedPrimaryIdentifier to avoid re-selecting.
-        var belowContinueFallback: VideoPlaybackInfo?
         for video in candidates {
             guard delegate(forIdentifier: video.identifier) != nil else { continue }
             if video.identifier == failedPrimaryIdentifier { continue }
             if video.identifier == finishedPrimaryIdentifier { continue }
             if VideoStateCache.shared.isVideoFinished(video.identifier) { continue }
-            if video.identifier == primaryBelowContinueIdentifier {
-                belowContinueFallback = belowContinueFallback ?? video
-                continue
-            }
             return video
         }
 
-        // If layout churn temporarily excluded the previous primary but it is
-        // visible enough again, allow it as a fallback.
-        return belowContinueFallback
+        return nil
     }
 
     /// Pause a specific video
@@ -2088,7 +1867,7 @@ class VideoPlaybackCoordinator: ObservableObject {
     /// Soft idle after primary finishes — preserve preloaded state and finishedPrimaryIdentifier.
     /// Unlike stopAllVideos(), does NOT broadcast shouldStopAllVideos or clear visibility tracking.
     /// The finished video was already paused by the finish handler; we just reset coordinator state
-    /// and let scheduleStartPrimary pick up the next candidate when one appears.
+    /// and let startPrimaryPlaybackIfNeeded pick up the next candidate when one appears.
     private func goIdleAfterPrimaryFinished() {
         // Pause the finished primary's coordinatorWantsToPlay flag
         if let primaryId = primaryVideoId,
@@ -2109,7 +1888,7 @@ class VideoPlaybackCoordinator: ObservableObject {
         // Do NOT broadcast shouldStopAllVideos — cells keep their players/state
 
         // Let the normal primary selection path check for a new visible candidate.
-        scheduleStartPrimary()
+        startPrimaryPlaybackIfNeeded()
 
         // The just-finished primary may have been the only thing keeping the feed busy; now
         // that it's idle, warm covers for any visible/near-viewport videos that still lack one
@@ -2241,38 +2020,18 @@ class VideoPlaybackCoordinator: ObservableObject {
             return
         }
 
-        guard !visibleVideos.isEmpty else {
+        cancelPendingPrimarySelection()
+        let continuingPrimary = primaryVideoId.flatMap { primaryId in
+            continuePlaybackMediaCells.contains(primaryId)
+                ? allVideos.first(where: { $0.identifier == primaryId })
+                : nil
+        }
+        guard let target = continuingPrimary ?? visibleVideos.first,
+              let delegate = delegate(forIdentifier: target.identifier) else {
             currentlyPlayingVideoIds.removeAll()
             primaryVideoId = nil
             phase = .idle
-            return
-        }
-
-        let currentPrimary = primaryVideoId.flatMap { primaryId in
-            visibleVideos.first(where: { $0.identifier == primaryId })
-        }
-        let target: VideoPlaybackInfo
-        if let currentPrimary,
-           let currentIndex = visibleVideos.firstIndex(where: { $0.identifier == currentPrimary.identifier }),
-           currentIndex == 0 || visibleVideos.count == 1 {
-            target = currentPrimary
-        } else {
-            target = visibleVideos[0]
-        }
-
-        if !onScreenMediaCells.isEmpty, !onScreenMediaCells.contains(target.identifier) {
-            phase = .idle
-            primaryVideoId = nil
-            currentlyPlayingVideoIds.removeAll()
-            startPrimaryVideoPlayback()
-            return
-        }
-
-        guard let delegate = delegate(forIdentifier: target.identifier) else {
-            phase = .idle
-            primaryVideoId = nil
-            currentlyPlayingVideoIds.removeAll()
-            startPrimaryVideoPlayback()
+            startPrimaryPlaybackIfNeeded()
             return
         }
 
