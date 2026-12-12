@@ -283,7 +283,7 @@ class EmbeddedTweetUIView: UIView {
                     .sink { [weak self] _ in
                         self?.thumbnailView.image = SharedAssetCache.shared.cachedThumbnail(for: mediaId)
                     }
-                SharedAssetCache.shared.preloadPoster(for: url, mediaID: mediaId, tweetId: tweet.mid, mediaType: attachment.type)
+                SharedAssetCache.shared.preloadPoster(for: url, mediaID: mediaId, tweetId: tweet.mid, mediaType: attachment.type, poster: attachment.videoPoster(baseUrl: baseURL))
             }
         case .audio:
             attachmentIcon.image = UIImage(systemName: "waveform")

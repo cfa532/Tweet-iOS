@@ -1596,6 +1596,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             mediaID: mediaID,
             tweetId: parentTweet?.mid,
             mediaType: attachment.type,
+            poster: attachment.videoPoster(baseUrl: effectiveBaseUrl),
             allowNetwork: allowNetwork
         )
     }
@@ -2951,7 +2952,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private func publishMediaBufferHealthIfNeeded(for player: AVPlayer) {
         guard let mid = attachment?.mid else { return }
         // A buffer that reaches the end of the video needs nothing more from the network.
-        // Reporting the seconds left instead made every video shorter than the 30s primary
+        // Reporting the seconds left instead made every video shorter than the primary
         // gate, and every video near its end (or finished and still on screen) read as
         // starving, which held off-screen preloads off indefinitely.
         LocalHTTPServer.shared.updateMediaBufferHealth(

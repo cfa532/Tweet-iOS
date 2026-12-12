@@ -1265,7 +1265,7 @@ class VideoPlaybackCoordinator: ObservableObject {
     }
 
     /// Resolve the video URL, media ID, and tweet ID for a VideoPlaybackInfo entry.
-    private func resolveVideoURL(_ video: VideoPlaybackInfo) -> (url: URL, mediaID: String, tweetId: String, mediaType: MediaType)? {
+    private func resolveVideoURL(_ video: VideoPlaybackInfo) -> (url: URL, mediaID: String, tweetId: String, mediaType: MediaType, poster: VideoPoster?)? {
         guard let tweet = resolveMediaTweet(video.mediaTweetId),
               let attachments = tweet.attachments,
               video.attachmentIndex < attachments.count else {
@@ -1283,7 +1283,8 @@ class VideoPlaybackCoordinator: ObservableObject {
         }
 
         guard let url = videoURL else { return nil }
-        return (url, attachment.mid, tweet.mid, attachment.type)
+        let poster = tweet.author?.baseUrl.flatMap { attachment.videoPoster(baseUrl: $0) }
+        return (url, attachment.mid, tweet.mid, attachment.type, poster)
     }
 
     private func resolveMediaTweet(_ tweetId: String) -> Tweet? {
@@ -1299,6 +1300,7 @@ class VideoPlaybackCoordinator: ObservableObject {
             mediaID: resolved.mediaID,
             tweetId: resolved.tweetId,
             mediaType: resolved.mediaType,
+            poster: resolved.poster,
             allowNetwork: allowNetwork
         )
     }
@@ -1567,7 +1569,15 @@ class VideoPlaybackCoordinator: ObservableObject {
         // First video(s) in the scroll direction get a full player preload (decoded frame +
         // warm player). The exact-frame upgrade self-gates on canRunDirectionalExactFramePreloads
         // (primary stable = app not busy) and retries, so it fires once startup settles.
-        let playerCandidates = Array(nextVideos.prefix(playerPreloadCount))
+        //
+        // Progressive videos only. An HLS player preload ignored the proxy's preload gate
+        // (its segment requests were refused for lack of a slot), was discarded right after
+        // warming, and reported a player with no data as warmed. HLS heads come from the
+        // gated idle prefetch (LocalHTTPServer.prefetchHLSHead); HLS covers from the poster,
+        // else a frame decoded from that cached head.
+        let playerCandidates = nextVideos.prefix(playerPreloadCount).filter {
+            resolveVideoURL($0)?.mediaType != .hls_video
+        }
         if !playerCandidates.isEmpty {
             // Cached posters were attempted before the primary-health gate. Do not
             // start a network poster task for the player candidate too: the warm
@@ -1576,7 +1586,7 @@ class VideoPlaybackCoordinator: ObservableObject {
         }
 
         // Remaining directional videos get a cover image only (no player).
-        let coverOnlyVideos = Array(nextVideos.dropFirst(playerCandidates.count))
+        let coverOnlyVideos = nextVideos.filter { !playerCandidates.contains($0) }
         for video in coverOnlyVideos {
             preloadVideoPoster(video, allowNetwork: allowNetworkPreload)
         }

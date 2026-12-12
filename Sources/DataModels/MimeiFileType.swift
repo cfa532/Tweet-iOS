@@ -148,6 +148,15 @@ class MimeiFileType: Identifiable, Codable, Hashable, ObservableObject, @uncheck
         return Self.url(for: previewMid, baseUrl: baseUrl) ?? originalURL
     }
 
+    /// A video's uploaded JPEG poster on `baseUrl`'s node, which feeds show as the video's
+    /// cover. Nil for non-videos and for videos uploaded without one. Never a playback URL.
+    func videoPoster(baseUrl: URL) -> VideoPoster? {
+        guard type == .video || type == .hls_video,
+              let previewMid,
+              let url = Self.url(for: previewMid, baseUrl: baseUrl) else { return nil }
+        return VideoPoster(mid: previewMid, url: url)
+    }
+
     private static func url(for mid: MimeiId, baseUrl: URL) -> URL? {
         let path = mid.count > Constants.MIMEI_ID_LENGTH ? "ipfs/\(mid)" : "mm/\(mid)"
         return baseUrl.appendingPathComponent(path)
@@ -162,4 +171,10 @@ class MimeiFileType: Identifiable, Codable, Hashable, ObservableObject, @uncheck
     static func == (lhs: MimeiFileType, rhs: MimeiFileType) -> Bool {
         return lhs.mid == rhs.mid // Compare based on the unique identifier (mid)
     }
+}
+
+/// A video attachment's poster image (`previewMid`), as a value that can cross actors.
+struct VideoPoster: Sendable, Hashable {
+    let mid: MimeiId
+    let url: URL
 }

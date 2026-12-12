@@ -1021,59 +1021,6 @@ class SharedAssetCache: ObservableObject {
         preloadedPlayerGraceExpirations[mediaID] = now.addingTimeInterval(preloadedPlayerGraceInterval)
     }
 
-    @MainActor
-    private func releaseUnreadyPreloadedPlayer(
-        for mediaID: String,
-        player: AVPlayer,
-        mediaType: MediaType?,
-        reason: String
-    ) {
-        guard playerCache[mediaID] === player,
-              !visibleVideoMids.contains(mediaID) else { return }
-
-        let isHLS = mediaType == .hls_video || player.currentItem is CachingPlayerItem
-        let hasCompleteProgressiveCache = !isHLS && LocalHTTPServer.shared.hasCompleteProgressiveCache(for: mediaID)
-
-        playerCache.removeValue(forKey: mediaID)
-        playerTimestamps.removeValue(forKey: mediaID)
-        preloadedPlayerMids.remove(mediaID)
-        protectedPreloadMids.remove(mediaID)
-        preloadedPlayerGraceExpirations.removeValue(forKey: mediaID)
-        cachingPlayerItems.removeValue(forKey: mediaID)
-        cachingPlayerDelegates.removeValue(forKey: mediaID)
-
-        releasePlayer(player)
-        if isHLS {
-            LocalHTTPServer.shared.cancelHLSSegmentDownloads(for: mediaID)
-        }
-
-        let kind = isHLS ? "HLS" : "progressive"
-        let cacheNote = hasCompleteProgressiveCache ? "complete disk cache preserved" : "disk cache preserved"
-        print("🔮 [PLAYER PRELOAD] Released \(kind) preload for \(shortMID(mediaID)) (\(reason)) - \(cacheNote)")
-    }
-
-    @MainActor
-    private func discardCachedPreloadPlayerAfterWarm(for mediaID: String, player: AVPlayer) {
-        guard playerCache[mediaID] === player,
-              !visibleVideoMids.contains(mediaID) else { return }
-
-        playerCache.removeValue(forKey: mediaID)
-        playerTimestamps.removeValue(forKey: mediaID)
-        preloadedPlayerMids.remove(mediaID)
-        protectedPreloadMids.remove(mediaID)
-        preloadedPlayerGraceExpirations.removeValue(forKey: mediaID)
-        cachingPlayerItems.removeValue(forKey: mediaID)
-        cachingPlayerDelegates.removeValue(forKey: mediaID)
-        releasePlayer(player)
-
-        NotificationCenter.default.post(
-            name: .videoPlayerItemReplaced,
-            object: nil,
-            userInfo: ["mediaID": mediaID, "released": true]
-        )
-        print("🔮 [PLAYER PRELOAD] Discarded warmed feed player for \(shortMID(mediaID)); disk/proxy cache preserved")
-    }
-
     /// Cancel in-flight preload/loading tasks for a specific mediaID without releasing the cached player.
     /// Called by VideoPlaybackCoordinator when the directional preload set changes and old downloads should stop.
     @MainActor func cancelPreloadTask(for mediaID: String) {
@@ -2171,18 +2118,23 @@ class SharedAssetCache: ObservableObject {
     /// This intentionally avoids creating/warming an AVPlayer so near-viewport work
     /// cannot compete with scrolling or foreground gestures. When allowNetwork is false,
     /// only already safe cached state is used; no asset load task is joined or started.
+    ///
+    /// A video uploaded with a poster (`poster`, the attachment's `previewMid`) shows the
+    /// poster: a JPEG of at most ~200 KB, where a frame decoded from the video costs a
+    /// ranged video read, or for HLS a whole first segment. A frame is taken from the
+    /// video only when there is no poster, or (progressive) the poster could not load.
     @discardableResult
-    func preloadPoster(for url: URL, mediaID explicitMediaID: String? = nil, tweetId: String? = nil, mediaType: MediaType? = nil, allowNetwork: Bool = true) -> Task<Void, Never>? {
+    func preloadPoster(for url: URL, mediaID explicitMediaID: String? = nil, tweetId: String? = nil, mediaType: MediaType? = nil, poster: VideoPoster? = nil, allowNetwork: Bool = true) -> Task<Void, Never>? {
         guard let mediaID = explicitMediaID ?? extractMediaID(from: url) else { return nil }
         let cacheKey = mediaID
 
         // AVAssetImageGenerator does not support HTTP Live Streaming assets: it fails
         // immediately (AVFoundationErrorDomain -11838), after this path had already
         // raced playlist HEAD requests and registered the video with the local proxy.
-        // HLS covers come from a decoded player frame instead (preloadPlayer and the
-        // cell's own player).
+        // An HLS video without a poster gets its cover from generateHLSCoverFromCachedHead
+        // (after the idle head prefetch) or from the cell's own player.
         let isHLSVideo = mediaType.map { $0 == .hls_video } ?? url.absoluteString.hasSuffix(".m3u8")
-        guard !isHLSVideo else { return nil }
+        guard poster != nil || !isHLSVideo else { return nil }
 
         guard cachedThumbnail(for: mediaID) == nil else { return nil }
         if let task = preloadTasks[cacheKey] { return task }
@@ -2195,6 +2147,11 @@ class SharedAssetCache: ObservableObject {
                 // Cancellation removes the entry before stopping the generator. It may
                 // have been replaced while cancellation was completing.
                 if !Task.isCancelled { preloadTasks.removeValue(forKey: cacheKey) }
+            }
+
+            if let poster {
+                if await loadVideoPoster(poster, for: mediaID, allowNetwork: allowNetwork) { return }
+                guard !isHLSVideo else { return }
             }
 
             let cachedFileURL = await withCheckedContinuation { continuation in
@@ -2245,6 +2202,22 @@ class SharedAssetCache: ObservableObject {
         return task
     }
 
+    /// Show a video's uploaded poster as its cover: from the image cache, or from the
+    /// network when `allowNetwork`. Returns whether a cover is now cached.
+    private func loadVideoPoster(_ poster: VideoPoster, for mediaID: String, allowNetwork: Bool) async -> Bool {
+        var image = await Task.detached(priority: .userInitiated) {
+            ImageCacheManager.shared.getCachedCompressedImage(forMid: poster.mid)
+        }.value
+        if image == nil, allowNetwork, !Task.isCancelled {
+            image = await ImageCacheManager.shared.loadAndCacheImage(from: poster.url, forKey: poster.mid)
+        }
+        guard let image, !Task.isCancelled else { return false }
+        if cachedThumbnail(for: mediaID) == nil {
+            storeCachedThumbnail(image, for: mediaID, source: "poster")
+        }
+        return cachedThumbnail(for: mediaID) != nil
+    }
+
     /// An idle caller can leave a shared poster running when visible/directional work
     /// still needs it. Otherwise cancel the actual generator along with its task.
     func cancelIdlePosterPreload(_ task: Task<Void, Never>, for mediaID: String) {
@@ -2257,41 +2230,14 @@ class SharedAssetCache: ObservableObject {
     /// Preload player (not just asset) for upcoming video in scroll direction.
     /// Creates an AVPlayer, warms a small initial buffer, and decodes a non-black
     /// poster frame so the cell has content before it becomes visible.
+    ///
+    /// Progressive video only. The coordinator, its one caller, no longer sends HLS:
+    /// an HLS preload player ignored the proxy's preload gate, was discarded after
+    /// warming, and counted a player with no data as warmed. HLS heads come from
+    /// LocalHTTPServer.prefetchHLSHead; HLS covers from the uploaded poster, else
+    /// generateHLSCoverFromCachedHead.
     func preloadPlayer(for url: URL, mediaID explicitMediaID: String? = nil, tweetId: String? = nil, mediaType: MediaType? = nil) {
         guard let mediaID = explicitMediaID ?? extractMediaID(from: url) else { return }
-        let isHLSVideo = mediaType == .hls_video || url.absoluteString.hasSuffix(".m3u8")
-
-        // Skip if player already cached
-        if isHLSVideo, let player = playerCache[mediaID] {
-            if shouldReleaseUnreadyHLSPreload(player, mediaType: mediaType) {
-                releaseUnreadyPreloadedPlayer(
-                    for: mediaID,
-                    player: player,
-                    mediaType: mediaType,
-                    reason: "failed player item"
-                )
-                if playerCache[mediaID] != nil { return }
-            } else {
-                // This player was not created by this preload: it is one the 8-player LRU
-                // kept (typically a video just scrolled past). Keep it. Only players a
-                // preload creates and warms are discarded after warming (see below);
-                // discarding a retained one here destroyed it whenever the user scrolled
-                // back toward it, forcing a rebuild of the video they were returning to.
-                NotificationCenter.default.post(
-                    name: .videoPlayerPreloaded,
-                    object: self,
-                    userInfo: ["mediaID": mediaID]
-                )
-                if !visibleVideoMids.contains(mediaID), player.rate == 0 {
-                    player.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = false
-                }
-
-                if cachedThumbnail(for: mediaID) == nil {
-                    startPreloadThumbnailTask(for: player, mediaID: mediaID)
-                }
-                return
-            }
-        }
 
         // A visibility pass can request the same directional preload several times
         // (primary selection, scroll-stop, viewport refresh). Let the first task finish
@@ -2304,20 +2250,9 @@ class SharedAssetCache: ObservableObject {
             }
             do {
                 let player = try await getOrCreatePlayer(for: url, mediaID: mediaID, tweetId: tweetId, mediaType: mediaType)
-                let didWarm = await warmPreloadedPlayer(player, mediaID: mediaID, mediaType: mediaType)
+                let didWarm = await warmPreloadedPlayer(player, mediaID: mediaID)
                 guard didWarm else {
-                    await MainActor.run {
-                        if isHLSVideo {
-                            self.releaseUnreadyPreloadedPlayer(
-                                for: mediaID,
-                                player: player,
-                                mediaType: mediaType,
-                                reason: Task.isCancelled ? "cancelled before warm" : "not warm enough"
-                            )
-                        } else {
-                            self.releasePlayer(player)
-                        }
-                    }
+                    await MainActor.run { self.releasePlayer(player) }
                     return
                 }
 
@@ -2337,17 +2272,9 @@ class SharedAssetCache: ObservableObject {
                 }
 
                 await MainActor.run {
-                    if isHLSVideo {
-                        if !self.visibleVideoMids.contains(mediaID), player.rate == 0 {
-                            player.pause()
-                            player.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = false
-                        }
-                        self.discardCachedPreloadPlayerAfterWarm(for: mediaID, player: player)
-                    } else {
-                        player.pause()
-                        player.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = false
-                        self.releasePlayer(player)
-                    }
+                    player.pause()
+                    player.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = false
+                    self.releasePlayer(player)
                     NotificationCenter.default.post(
                         name: .videoPlayerPreloaded,
                         object: self,
@@ -2361,16 +2288,6 @@ class SharedAssetCache: ObservableObject {
             }
         }
         preloadTasks[mediaID] = task
-    }
-
-    private func shouldReleaseUnreadyHLSPreload(_ player: AVPlayer, mediaType: MediaType?) -> Bool {
-        guard let item = player.currentItem else { return false }
-        let isHLSVideo = mediaType == .hls_video || item is CachingPlayerItem
-        guard isHLSVideo else { return false }
-        // Local HLS/proxy players can legitimately remain .unknown until foreground
-        // playback drives AVPlayer. Do not throw away partially warmed HLS preloads;
-        // scroll-start cancellation owns stopping stale preload work.
-        return item.status == .failed
     }
 
     private func startPreloadThumbnailTask(for player: AVPlayer, mediaID: String) {
@@ -2406,9 +2323,34 @@ class SharedAssetCache: ObservableObject {
         startPreloadThumbnailTask(for: player, mediaID: mediaID)
     }
 
-    private func warmPreloadedPlayer(_ player: AVPlayer, mediaID: String, mediaType: MediaType?) async -> Bool {
+    /// Cover for an HLS video that has no poster (videos uploaded before posters existed).
+    /// AVAssetImageGenerator cannot read HLS, so a short-lived muted player decodes one
+    /// frame. Call it only after the head prefetch has cached the first segment: the player
+    /// then reads playlists and segment from the local proxy's disk cache and needs no
+    /// network. The player is released as soon as the frame is captured; it is never
+    /// cached or handed to a cell.
+    func generateHLSCoverFromCachedHead(url: URL, mediaID: String) async {
+        guard cachedThumbnail(for: mediaID) == nil,
+              let item = try? await getOrCreatePlayerItem(for: url, mediaID: mediaID, mediaType: .hls_video),
+              !Task.isCancelled else { return }
+        item.preferredForwardBufferDuration = 1.0
+        let player = AVPlayer(playerItem: item)
+        player.isMuted = true
+        defer {
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+        }
+
+        for _ in 0..<40 where item.status == .unknown && !Task.isCancelled {
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        guard item.status == .readyToPlay, !Task.isCancelled else { return }
+        let decoded = await generateDecodedPreloadFrame(from: player, for: mediaID)
+        print("🖼️ [HLS COVER] \(shortMID(mediaID)) \(decoded ? "decoded cover from cached head" : "no frame decoded")")
+    }
+
+    private func warmPreloadedPlayer(_ player: AVPlayer, mediaID: String) async -> Bool {
         guard let item = player.currentItem else { return false }
-        let isHLSVideo = mediaType == .hls_video || item is CachingPlayerItem
 
         await MainActor.run {
             item.preferredForwardBufferDuration = 1.0
@@ -2421,25 +2363,17 @@ class SharedAssetCache: ObservableObject {
             }
         }
 
-        let attempts = isHLSVideo ? 40 : 20
-        for _ in 0..<attempts {
+        for _ in 0..<20 {
             if Task.isCancelled { return false }
             let readyEnough = await MainActor.run {
                 if item.status == .readyToPlay { return true }
                 if item.status == .failed { return false }
-                if isHLSVideo {
-                    return self.playerHasLoadedData(player) ||
-                        LocalHTTPServer.shared.hasActiveHLSSegmentDownloads(for: mediaID)
-                }
                 return self.bufferedTimeAhead(for: player) >= 0.75
             }
             if readyEnough { return true }
             try? await Task.sleep(nanoseconds: 100_000_000)
         }
-        // HLS can stay .unknown during preload even when the proxy/player is valid.
-        // Count it as warmed: the playlist and first segments it fetched stay in the
-        // local proxy cache after preloadPlayer discards this player.
-        return isHLSVideo && item.status != .failed
+        return false
     }
 
     /// Decode one real frame from a preloaded AVPlayer and cache it as the poster.

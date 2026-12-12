@@ -179,7 +179,7 @@ public class LocalHTTPServer: @unchecked Sendable {
     private var currentPrimaryMediaID: String?
     private var currentPrimaryBufferSatisfied = false
     private let primaryMediaIDLock = NSLock()
-    private let primaryPreloadGateBufferSeconds: Double = 30.0
+    private let primaryPreloadGateBufferSeconds: Double = 10.0
     private let visiblePreloadGateBufferSeconds: Double = 3.0
     private var visibleMediaIDs: Set<String> = []
     private var visibleBufferSatisfiedByMediaID: [String: Bool] = [:]
@@ -978,8 +978,10 @@ public class LocalHTTPServer: @unchecked Sendable {
     /// AVPlayer would. Off-screen media get preload priority here, so these downloads
     /// yield to the primary and visible videos. Only the variant AVPlayer starts with
     /// (the first one listed in the master playlist) is fetched.
-    public func prefetchHLSHead(videoURL: URL, mediaID: String, seconds: Double) async {
-        guard await ensureReadyForPlaybackAsync(reason: "HLS head prefetch \(shortMID(mediaID))") else { return }
+    /// Returns the seconds of segments now cached on disk (0 when none).
+    @discardableResult
+    public func prefetchHLSHead(videoURL: URL, mediaID: String, seconds: Double) async -> Double {
+        guard await ensureReadyForPlaybackAsync(reason: "HLS head prefetch \(shortMID(mediaID))") else { return 0 }
 
         // Same targets the player resolves: a direct .m3u8, else master.m3u8, then playlist.m3u8.
         let candidates = videoURL.pathExtension.lowercased() == "m3u8"
@@ -993,12 +995,12 @@ public class LocalHTTPServer: @unchecked Sendable {
                 break
             }
         }
-        guard var playlist else { return }
+        guard var playlist else { return 0 }
 
         // A master playlist: follow its first variant.
         if playlist.text.contains("#EXT-X-STREAM-INF") {
             guard let variantURL = Self.playlistURIs(in: playlist.text, relativeTo: playlist.url).first?.url,
-                  let text = await fetchLocalPlaylist(variantURL) else { return }
+                  let text = await fetchLocalPlaylist(variantURL) else { return 0 }
             playlist = (variantURL, text)
         }
 
@@ -1015,6 +1017,7 @@ public class LocalHTTPServer: @unchecked Sendable {
             buffered += segment.duration ?? seconds
         }
         print("📼 [HEAD PREFETCH] \(shortMID(mediaID)) HLS \(String(format: "%.1f", buffered))s of segments ready")
+        return buffered
     }
 
     private func fetchLocalPlaylist(_ url: URL) async -> String? {

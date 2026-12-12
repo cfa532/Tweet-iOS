@@ -3974,9 +3974,10 @@ class TweetTableViewController: UITableViewController {
     private enum IdleMediaPreloadItem: Sendable {
         case author(userId: String)
         case image(mid: String, url: URL)
-        /// A video gets its first few seconds cached on disk, without a player. A progressive
-        /// video also gets its cover frame first; an HLS cover needs a player, so it has none.
-        case video(url: URL, mediaID: String, tweetId: String, isHLS: Bool)
+        /// A video gets its cover, then its first few seconds cached on disk. The cover is
+        /// the uploaded poster when there is one; otherwise a progressive video's frame, or
+        /// for HLS a frame a short-lived player decodes from the cached first segment.
+        case video(url: URL, mediaID: String, tweetId: String, isHLS: Bool, poster: VideoPoster?)
 
         /// Runs off the main actor; author snapshots and video covers hop back as needed.
         func preload() async {
@@ -4002,12 +4003,19 @@ class TweetTableViewController: UITableViewController {
                 // Disk-cached images need no download: the cell reads them on appear.
                 guard !ImageCacheManager.shared.hasCachedImage(forMid: mid) else { return }
                 _ = await ImageCacheManager.shared.loadAndCacheImage(from: url, forKey: mid, priority: .low)
-            case .video(let url, let mediaID, let tweetId, let isHLS):
+            case .video(let url, let mediaID, let tweetId, let isHLS, let poster):
                 let seconds = FeedPlaybackTuning.idleVideoPrefetchSeconds
+                await TweetTableViewController.preloadVideoCover(
+                    url: url, mediaID: mediaID, tweetId: tweetId, isHLS: isHLS, poster: poster
+                )
                 if isHLS {
-                    await LocalHTTPServer.shared.prefetchHLSHead(videoURL: url, mediaID: mediaID, seconds: seconds)
+                    let cachedSeconds = await LocalHTTPServer.shared.prefetchHLSHead(
+                        videoURL: url, mediaID: mediaID, seconds: seconds
+                    )
+                    if cachedSeconds > 0 {
+                        await SharedAssetCache.shared.generateHLSCoverFromCachedHead(url: url, mediaID: mediaID)
+                    }
                 } else {
-                    await TweetTableViewController.preloadVideoCover(url: url, mediaID: mediaID, tweetId: tweetId)
                     await ProgressiveHeadPrefetch.run(remoteURL: url, mediaID: mediaID, seconds: seconds)
                 }
             }
@@ -4080,10 +4088,13 @@ class TweetTableViewController: UITableViewController {
     }
 
     /// Hold the lane through poster generation, including a shared directional preload.
-    private static func preloadVideoCover(url: URL, mediaID: String, tweetId: String) async {
+    private static func preloadVideoCover(url: URL, mediaID: String, tweetId: String, isHLS: Bool, poster: VideoPoster?) async {
         let cache = SharedAssetCache.shared
         guard cache.cachedThumbnail(for: mediaID) == nil else { return }
-        guard let task = cache.preloadPoster(for: url, mediaID: mediaID, tweetId: tweetId, mediaType: .video) else { return }
+        guard let task = cache.preloadPoster(
+            for: url, mediaID: mediaID, tweetId: tweetId,
+            mediaType: isHLS ? .hls_video : .video, poster: poster
+        ) else { return }
         await withTaskCancellationHandler {
             await task.value
         } onCancel: {
@@ -4146,7 +4157,8 @@ class TweetTableViewController: UITableViewController {
                         guard let url = attachment.url.flatMap({ URL(string: $0) })
                                 ?? baseUrl.flatMap({ attachment.getUrl($0) }) else { continue }
                         items.append(.video(url: url, mediaID: attachment.mid, tweetId: source.mid,
-                                            isHLS: attachment.type == .hls_video))
+                                            isHLS: attachment.type == .hls_video,
+                                            poster: baseUrl.flatMap { attachment.videoPoster(baseUrl: $0) }))
                     default:
                         continue
                     }
