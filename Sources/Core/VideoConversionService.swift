@@ -507,13 +507,23 @@ final class VideoConversionService: @unchecked Sendable {
         let bandwidthHighQuality = Int(highQualityBitrate.replacingOccurrences(of: "k", with: "")) ?? 2000
         let bandwidthLowerRes = Int(lowerResolutionBitrate.replacingOccurrences(of: "k", with: "")) ?? 1000
         
+        let codecsHighQuality: String
+        let codecsLowerRes: String
+        do {
+            codecsHighQuality = singleVariant480p ? "" : try takeCodecsAttribute(besidePlaylist: hls720pURL)
+            codecsLowerRes = try takeCodecsAttribute(besidePlaylist: lowerResURL)
+        } catch {
+            print("DEBUG: [VIDEO CONVERSION] Failed to read variant codecs: \(error)")
+            return false
+        }
+
         let masterPlaylistContent: String
         if singleVariant480p {
             // Single variant: master.m3u8 points to playlist.m3u8 at root
             masterPlaylistContent = """
             #EXTM3U
             #EXT-X-VERSION:3
-            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthLowerRes * 1000),RESOLUTION=\(actualLowerResResolution)
+            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthLowerRes * 1000),RESOLUTION=\(actualLowerResResolution)\(codecsLowerRes)
             playlist.m3u8
             """
         } else {
@@ -522,9 +532,9 @@ final class VideoConversionService: @unchecked Sendable {
             masterPlaylistContent = """
             #EXTM3U
             #EXT-X-VERSION:3
-            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthHighQuality * 1000),RESOLUTION=\(actualHighQualityResolution)
+            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthHighQuality * 1000),RESOLUTION=\(actualHighQualityResolution)\(codecsHighQuality)
             720p/playlist.m3u8
-            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthLowerRes * 1000),RESOLUTION=\(actualLowerResResolution)
+            #EXT-X-STREAM-INF:BANDWIDTH=\(bandwidthLowerRes * 1000),RESOLUTION=\(actualLowerResResolution)\(codecsLowerRes)
             \(lowerResolution)p/playlist.m3u8
             """
         }
@@ -540,6 +550,27 @@ final class VideoConversionService: @unchecked Sendable {
         }
     }
     
+    /// One-variant master ffmpeg writes beside each variant playlist. Its HLS muxer names the
+    /// codecs from the encoded stream itself, which a fixed string could not match: VideoToolbox
+    /// and a copied stream differ in profile and constraint flags.
+    private static let codecsProbePlaylistName = "codecs.m3u8"
+
+    /// Reads the CODECS ffmpeg named for the variant at `playlistURL` and deletes its probe
+    /// master so it is not uploaded. Returns `,CODECS="…"`, or "" when ffmpeg could not name
+    /// them. Listing codecs lets a player such as ExoPlayer prepare from the master alone
+    /// instead of first downloading part of a segment of the first variant.
+    private func takeCodecsAttribute(besidePlaylist playlistURL: URL) throws -> String {
+        let probeURL = playlistURL.deletingLastPathComponent()
+            .appendingPathComponent(Self.codecsProbePlaylistName)
+        let probe = try String(contentsOf: probeURL, encoding: .utf8)
+        try FileManager.default.removeItem(at: probeURL)
+        guard let range = probe.range(of: #"CODECS="[^"]+""#, options: .regularExpression) else {
+            print("DEBUG: [VIDEO CONVERSION] ffmpeg named no codecs for \(playlistURL.lastPathComponent)")
+            return ""
+        }
+        return "," + probe[range]
+    }
+
     private func calculateActualResolution(targetResolution: Int, aspectRatio: Float?) -> String {
         guard let aspectRatio = aspectRatio else {
             // Default to landscape if no aspect ratio
@@ -860,6 +891,7 @@ final class VideoConversionService: @unchecked Sendable {
             "-hls_segment_filename \"\(outputURL.deletingLastPathComponent().path)/segment%03d.ts\"",
             "-hls_playlist_type vod",
             "-start_number 0",
+            "-master_pl_name \(Self.codecsProbePlaylistName)",
             "\"\(outputURL.path)\""
         ])
         
@@ -875,6 +907,10 @@ final class VideoConversionService: @unchecked Sendable {
         let commandParts: [String] = [
             "-i \"\(inputURL.path)\"",
             "-c:v copy",
+            // Annex B parameter sets in the stream header, the only form from which
+            // ffmpeg 6.0's HLS muxer names H.264 codecs (the muxer applied this same
+            // conversion to the segments already, so they are unchanged).
+            "-bsf:v h264_mp4toannexb",
             "-c:a aac",
             "-b:a 128k",
             "-f hls",
@@ -883,6 +919,7 @@ final class VideoConversionService: @unchecked Sendable {
             "-hls_segment_filename \"\(outputURL.deletingLastPathComponent().path)/segment%03d.ts\"",
             "-hls_playlist_type vod",
             "-start_number 0",
+            "-master_pl_name \(Self.codecsProbePlaylistName)",
             "\"\(outputURL.path)\""
         ]
 
