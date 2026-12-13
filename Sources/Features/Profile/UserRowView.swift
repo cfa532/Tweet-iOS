@@ -335,17 +335,18 @@ struct UserRowView: View {
                 
                 // As on Android: the row gives up after 15s, but only the lookup counts a
                 // failure. The 15s start once the row holds a load slot, so time spent queued
-                // behind other users' lookups never makes this user look failed. The lookup
-                // holds the slot until it ends and outlives a row that gave up, so a hung
-                // lookup still finishes and counts its own failure.
+                // behind other users' lookups never makes this user look failed. The slot is
+                // held only while the row waits: a lookup that outlives its row (to finish and
+                // count its own failure) must not hold a slot, or a few lookups hung on an
+                // unresponsive server stall every other row behind them.
                 try await UserRowLoadGate.shared.acquire()
                 let lookup = Task {
-                    try await UserRowLoadGate.shared.withAcquiredPermit {
-                        userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
-                        return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
-                    }
+                    userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
+                    return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
                 }
-                let fetchedUser = try await Self.result(of: lookup, within: Self.loadTimeout)
+                let fetchedUser = try await UserRowLoadGate.shared.withAcquiredPermit {
+                    try await Self.result(of: lookup, within: Self.loadTimeout)
+                }
                 
                 // Check if task should be cancelled before processing
                 guard taskCancellationToken == currentCancellationToken else {
