@@ -405,9 +405,9 @@ struct UserRowView: View {
                 return
             }
             userRowLogger.error("Dismissing user row \(userId, privacy: .public): \(reason, privacy: .public)")
-            let permanentFailureStartedAt =
-                BlackList.shared.recordFailure(userId) ??
-                BlackList.shared.permanentFailureStartedAt(userId)
+            // Blocked for the session, not counted: the user lookup counts its own failure.
+            BlackList.shared.blockForSession(userId)
+            let permanentFailureStartedAt = BlackList.shared.permanentFailureStartedAt(userId)
             self.loadFailed = true
             self.onLoadFailed?(userId)
             if let permanentFailureStartedAt {

@@ -46,6 +46,8 @@ final class BlackList: @unchecked Sendable {
     /// Resources temporarily blocked this session, keyed by the time they were blocked.
     /// Auto-expires after `sessionBlockDuration` (checked in isBlacklisted).
     private var sessionBlockedResources: [MimeiId: Date] = [:]
+    /// Resources blocked until the app quits, by `blockForSession`.
+    private var blockedForSession: Set<MimeiId> = []
     private var lastFailureRecordedAt: [MimeiId: TimeInterval] = [:]
     private let failureDedupWindow: TimeInterval = 20
     private let permanentFailureCount = 14
@@ -56,7 +58,7 @@ final class BlackList: @unchecked Sendable {
     /// Check if a resource is blacklisted
     func isBlacklisted(_ mimeiId: MimeiId) -> Bool {
         queue.sync {
-            if blacklist.contains(mimeiId) { return true }
+            if blacklist.contains(mimeiId) || blockedForSession.contains(mimeiId) { return true }
             // Session block auto-expires after `sessionBlockDuration`. Expired entries
             // are left in place (harmless — they read as not-blocked) and get overwritten
             // on the next block or cleared by recordSuccess.
@@ -68,6 +70,17 @@ final class BlackList: @unchecked Sendable {
         }
     }
     
+    /// Block a resource until the app quits without counting a failure. For a caller that has
+    /// given up waiting on a lookup: the lookup counts its own failure, so counting here too
+    /// would count the same failure twice.
+    func blockForSession(_ mimeiId: MimeiId) {
+        queue.sync(flags: .barrier) {
+            if blockedForSession.insert(mimeiId).inserted {
+                print("[BlackList] Blocked \(mimeiId) for this session")
+            }
+        }
+    }
+
     /// Clear a resource's failure history because the user explicitly asked for it again.
     ///
     /// Both gates above exist to stop the app hammering a resource on its own; neither is
@@ -91,6 +104,7 @@ final class BlackList: @unchecked Sendable {
     private func clearFailureHistory(_ mimeiId: MimeiId, reason: String) {
         queue.sync(flags: .barrier) {
             sessionBlockedResources.removeValue(forKey: mimeiId)
+            blockedForSession.remove(mimeiId)
             sessionFailureCounts.removeValue(forKey: mimeiId)
             lastFailureRecordedAt.removeValue(forKey: mimeiId)
             candidates.removeValue(forKey: mimeiId)
@@ -107,6 +121,7 @@ final class BlackList: @unchecked Sendable {
             let wasInCandidates = candidates.removeValue(forKey: mimeiId) != nil
             sessionFailureCounts.removeValue(forKey: mimeiId)
             sessionBlockedResources.removeValue(forKey: mimeiId)
+            blockedForSession.remove(mimeiId)
             lastFailureRecordedAt.removeValue(forKey: mimeiId)
             
             if wasInCandidates {
@@ -216,6 +231,7 @@ final class BlackList: @unchecked Sendable {
             permanentFailureStarts.removeValue(forKey: mimeiId)
             sessionFailureCounts.removeValue(forKey: mimeiId)
             sessionBlockedResources.removeValue(forKey: mimeiId)
+            blockedForSession.remove(mimeiId)
             lastFailureRecordedAt.removeValue(forKey: mimeiId)
             saveToStorageLocked()
         }
@@ -238,6 +254,7 @@ final class BlackList: @unchecked Sendable {
         candidates.removeValue(forKey: mimeiId)
         sessionFailureCounts.removeValue(forKey: mimeiId)
         sessionBlockedResources.removeValue(forKey: mimeiId)
+        blockedForSession.remove(mimeiId)
         lastFailureRecordedAt.removeValue(forKey: mimeiId)
         blacklist.insert(mimeiId)
         print("[BlackList] Permanently blacklisted \(mimeiId) - will never be tried again")
