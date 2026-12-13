@@ -423,7 +423,8 @@
 "+%d" = "+%d";
 
 // MARK: - Toast Messages
-"Failed to toggle following status" = "切换关注状态失败";
+"Could not follow %@. Please try again." = "无法关注 %@，请重试。";
+"Could not unfollow %@. Please try again." = "无法取消关注 %@，请重试。";
 "Failed to add favorite" = "点赞失败";
 "Failed to remove favorite" = "取消点赞失败";
 "Failed to add bookmark" = "收藏失败";

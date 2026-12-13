@@ -422,7 +422,8 @@
 "%@ %@" = "%@ %@";
 
 // MARK: - Toast Messages
-"Failed to toggle following status" = "フォロー状態の切り替えに失敗しました";
+"Could not follow %@. Please try again." = "%@ をフォローできませんでした。もう一度お試しください。";
+"Could not unfollow %@. Please try again." = "%@ のフォローを解除できませんでした。もう一度お試しください。";
 "Failed to add favorite" = "お気に入りに追加できませんでした";
 "Failed to remove favorite" = "お気に入りから削除できませんでした";
 "Failed to add bookmark" = "ブックマークに追加できませんでした";

@@ -939,7 +939,7 @@ struct ProfileView: View {
         } else {
             await MainActor.run {
                 setFollowingState(!optimisticFollowing)
-                reportWriteFailure(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"))
+                reportWriteFailure(followFailureMessage(for: user, following: optimisticFollowing))
             }
         }
     }

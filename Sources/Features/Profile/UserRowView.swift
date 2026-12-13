@@ -336,7 +336,7 @@ struct UserRowView: View {
             // Revert the isFollowing state on failure
             await MainActor.run {
                 isFollowing = !wanted
-                reportWriteFailure(NSLocalizedString("Failed to toggle following status", comment: "Profile action error"))
+                reportWriteFailure(followFailureMessage(for: user, following: wanted))
             }
         }
     }

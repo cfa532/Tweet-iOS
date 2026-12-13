@@ -450,7 +450,8 @@
 "+%d" = "+%d";
 
 // MARK: - Toast Messages
-"Failed to toggle following status" = "Failed to toggle following status";
+"Could not follow %@. Please try again." = "Could not follow %@. Please try again.";
+"Could not unfollow %@. Please try again." = "Could not unfollow %@. Please try again.";
 "Failed to add favorite" = "Failed to add favorite";
 "Failed to remove favorite" = "Failed to remove favorite";
 "Failed to add bookmark" = "Failed to add bookmark";

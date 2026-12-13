@@ -205,6 +205,18 @@ func reportWriteFailure(_ message: String) {
     GlobalErrorAlert.shared.present(message)
 }
 
+/// A failed follow or unfollow, naming the user: name, then username, then id.
+@MainActor
+func followFailureMessage(for user: User, following: Bool) -> String {
+    let key = following
+        ? "Could not follow %@. Please try again."
+        : "Could not unfollow %@. Please try again."
+    return String(
+        format: NSLocalizedString(key, comment: "Follow action error"),
+        user.name ?? user.username ?? user.mid
+    )
+}
+
 /// App-wide error alert, one at a time, oldest first.
 ///
 /// Presented with UIKit on the top-most view controller rather than with a SwiftUI `.alert`
