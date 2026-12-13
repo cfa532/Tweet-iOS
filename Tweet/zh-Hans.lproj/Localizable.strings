@@ -158,12 +158,7 @@
 "Recommended tweets coming soon" = "推荐推文即将推出";
 
 // MARK: - Compose
-"Question" = "问题";
-"Options" = "选项";
 "New Tweet" = "新推文";
-"Create Poll" = "创建投票";
-"Add Option" = "添加选项";
-"Add" = "添加";
 "Add Location" = "添加位置";
 
 // MARK: - Reply
@@ -190,7 +185,6 @@
 // MARK: - Navigation Titles
 "Settings" = "设置";
 "New Tweet" = "新推文";
-"Create Poll" = "创建投票";
 "Add Location" = "添加位置";
 "Start Chat" = "开始聊天";
 "Reply" = "回复";
@@ -200,9 +194,7 @@
 "Retry" = "重试";
 "Failed to load tweet." = "推文加载失败。";
 "OK" = "确定";
-"Add Option" = "添加选项";
 "Cancel" = "取消";
-"Add" = "添加";
 "Delete" = "删除";
 "Discard" = "丢弃";
 "Keep Editing" = "继续编辑";
@@ -215,8 +207,6 @@
 "Discard Reply" = "丢弃回复";
 
 // MARK: - Placeholders
-"Ask a question..." = "提出问题...";
-"Option %d" = "选项 %d";
 "Search location..." = "搜索位置...";
 "Type a message..." = "输入消息...";
 
@@ -457,19 +447,10 @@
 "Control what content you see on your timeline" = "控制您在时间线上看到的内容";
 "User Actions" = "用户操作";
 "Block this user" = "屏蔽此用户";
-"Hide posts with keywords" = "隐藏包含关键词的帖子";
-"Enter keywords separated by commas" = "输入关键词，用逗号分隔";
-"Content Types" = "内容类型";
-"Filter profanity" = "过滤脏话";
-"Filter violent content" = "过滤暴力内容";
-"Filter adult content" = "过滤成人内容";
 "How Content Filtering Works" = "内容过滤如何工作";
-"Filtered content will be hidden from your timeline" = "过滤的内容将从您的时间线中隐藏";
-"You can always change these settings later" = "您可以随时更改这些设置";
 "Blocking users prevents them from interacting with you" = "屏蔽用户可防止他们与您互动";
 "Apply Filters" = "应用过滤器";
 "User blocked successfully" = "用户屏蔽成功";
-"Content filters applied" = "内容过滤器已应用";
 "Failed to apply filters" = "应用过滤器失败";
 
 // MARK: - Reporting

@@ -9629,34 +9629,32 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         return response
     }
     
-    /// Reports a tweet for inappropriate content and deletes it from backend
+    /// Reports a tweet to the system admin, then drops the reporter's local copy.
+    /// The tweet stays on the server: only its author or the admin may delete it there.
     func reportTweet(tweetId: String, tweetAuthorId: String, category: String, comments: String) async throws {
-        // First, delete the tweet from backend
-        _ = try await deleteTweet(tweetId, tweetAuthorId: tweetAuthorId)
-        
-        // Send notification to system admin about the reported and deleted content
-        // Note: Admin notification failure won't affect tweet deletion success
-        await notifySystemAdmin(tweetId: tweetId, category: category, comments: comments)
+        try await notifySystemAdmin(tweetId: tweetId, tweetAuthorId: tweetAuthorId, category: category, comments: comments)
+        await removeDeletedTweetLocally(tweetId)
     }
-    
-    /// Send notification to system admin about reported and deleted content
-    private func notifySystemAdmin(tweetId: String, category: String, comments: String) async {
+
+    /// Send the report to the system admin. The message is the report, so a failed send fails it.
+    private func notifySystemAdmin(tweetId: String, tweetAuthorId: String, category: String, comments: String) async throws {
         let adminUserId = Gadget.getAlphaIds().first ?? "" // System admin user ID
         // Phase A (demotion prep): snapshot @MainActor appUser.mid.
         let appUserMid = await MainActor.run { self.appUser.mid }
 
         // Create notification message
         let notificationContent = """
-        🚨 CONTENT REPORT & DELETION ALERT 🚨
+        🚨 CONTENT REPORT 🚨
 
-        Tweet ID: \(tweetId) - DELETED
+        Tweet ID: \(tweetId)
+        Author ID: \(tweetAuthorId)
         Category: \(category)
         Reporter: \(appUserMid)
         Comments: \(comments.isEmpty ? "None" : comments)
         Time: \(Date().formatted())
 
-        Tweet has been automatically deleted from the platform due to reported content.
-        Please review this action within 24 hours as per App Store compliance requirements.
+        The tweet is still on the server and has been hidden on the reporter's device.
+        Please review it within 24 hours as per App Store compliance requirements.
         """
 
         // Create chat message
@@ -9667,18 +9665,12 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             chatSessionId: sessionId,
             content: notificationContent
         )
-        
-        do {
-            let result = try await sendMessage(receiptId: adminUserId, message: notificationMessage)
-            if result.success == true {
-            } else {
-                hproseError("[notifySystemAdmin] Failed to send notification to admin: \(result.errorMsg ?? "Unknown error")")
-                // Log the failure but don't throw error - admin notification is not critical for tweet deletion
-            }
-        } catch {
-            hproseError("[notifySystemAdmin] Error sending notification to admin: \(error)")
-            // Log the error but don't throw - admin notification is not critical for tweet deletion
-            // The tweet has already been deleted successfully, so we don't want to fail the entire operation
+
+        let result = try await sendMessage(receiptId: adminUserId, message: notificationMessage)
+        guard result.success == true else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: result.errorMsg ?? "The report was not delivered"
+            ])
         }
     }
 }

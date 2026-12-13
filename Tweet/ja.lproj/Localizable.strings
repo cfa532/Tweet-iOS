@@ -155,12 +155,7 @@
 "Recommended tweets coming soon" = "おすすめツイートは近日公開";
 
 // MARK: - Compose
-"Question" = "質問";
-"Options" = "選択肢";
 "New Tweet" = "新しいツイート";
-"Create Poll" = "投票を作成";
-"Add Option" = "選択肢を追加";
-"Add" = "追加";
 "Add Location" = "位置情報を追加";
 
 // MARK: - Reply
@@ -187,7 +182,6 @@
 // MARK: - Navigation Titles
 "Settings" = "設定";
 "New Tweet" = "新しいツイート";
-"Create Poll" = "投票を作成";
 "Add Location" = "場所を追加";
 "Start Chat" = "チャットを開始";
 "Reply" = "返信";
@@ -197,9 +191,7 @@
 "Retry" = "再試行";
 "Failed to load tweet." = "ツイートを読み込めませんでした。";
 "OK" = "OK";
-"Add Option" = "オプションを追加";
 "Cancel" = "キャンセル";
-"Add" = "追加";
 "Delete" = "削除";
 "Discard" = "破棄";
 "Keep Editing" = "編集を続行";
@@ -212,8 +204,6 @@
 "Discard Reply" = "返信を破棄";
 
 // MARK: - Placeholders
-"Ask a question..." = "質問を入力...";
-"Option %d" = "オプション %d";
 "Search location..." = "場所を検索...";
 "Type a message..." = "メッセージを入力...";
 
@@ -645,18 +635,9 @@
 "Control what content you see on your timeline" = "タイムラインに表示する内容を管理します";
 "User Actions" = "ユーザー操作";
 "Block this user" = "このユーザーをブロック";
-"Hide posts with keywords" = "キーワードを含む投稿を非表示";
-"Enter keywords separated by commas" = "キーワードをコンマで区切って入力";
-"Content Types" = "コンテンツの種類";
-"Filter profanity" = "不適切な言葉をフィルター";
-"Filter violent content" = "暴力的な内容をフィルター";
-"Filter adult content" = "成人向けの内容をフィルター";
 "How Content Filtering Works" = "コンテンツフィルターの仕組み";
-"Filtered content will be hidden from your timeline" = "フィルター対象の内容はタイムラインに表示されません";
-"You can always change these settings later" = "設定は後からいつでも変更できます";
 "Blocking users prevents them from interacting with you" = "ブロックしたユーザーはあなたと交流できなくなります";
 "Apply Filters" = "フィルターを適用";
-"Content filters applied" = "コンテンツフィルターを適用しました";
 "Failed to apply filters" = "フィルターを適用できませんでした";
 "Help us maintain a safe community by reporting inappropriate content" = "不適切な内容を報告して、安全なコミュニティの維持にご協力ください";
 "Reported Tweet" = "報告するツイート";

@@ -256,14 +256,8 @@ struct ReportTweetView: View {
                     isSubmitting = false
                 }
                 
-                // Wait a moment for user to read the message, then delete the tweet and dismiss
+                // reportTweet already removed the local copy; let the user read the toast, then dismiss.
                 DispatchQueue.main.asyncAfter(deadline: .now() + 2.0) {
-                    NotificationCenter.default.post(
-                        name: .tweetDeleted,
-                        object: nil,
-                        userInfo: ["tweetId": tweet.mid]
-                    )
-                    print("[ReportTweetView] Posted notification to remove reported tweet: \(tweet.mid)")
                     dismiss()
                 }
                 

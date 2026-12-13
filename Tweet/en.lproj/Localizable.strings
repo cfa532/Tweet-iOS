@@ -190,12 +190,7 @@
 "Recommended tweets coming soon" = "Recommended tweets coming soon";
 
 // MARK: - Compose
-"Question" = "Question";
-"Options" = "Options";
 "New Tweet" = "New Tweet";
-"Create Poll" = "Create Poll";
-"Add Option" = "Add Option";
-"Add" = "Add";
 "Add Location" = "Add Location";
 
 // MARK: - Reply
@@ -222,7 +217,6 @@
 // MARK: - Navigation Titles
 "Settings" = "Settings";
 "New Tweet" = "New Tweet";
-"Create Poll" = "Create Poll";
 "Add Location" = "Add Location";
 "Start Chat" = "Start Chat";
 "Reply" = "Reply";
@@ -232,9 +226,7 @@
 "Retry" = "Retry";
 "Failed to load tweet." = "Failed to load tweet.";
 "OK" = "OK";
-"Add Option" = "Add Option";
 "Cancel" = "Cancel";
-"Add" = "Add";
 "Delete" = "Delete";
 "Discard" = "Discard";
 "Keep Editing" = "Keep Editing";
@@ -247,8 +239,6 @@
 "Discard Reply" = "Discard Reply";
 
 // MARK: - Placeholders
-"Ask a question..." = "Ask a question...";
-"Option %d" = "Option %d";
 "Search location..." = "Search location...";
 "Type a message..." = "Type a message...";
 
@@ -484,19 +474,10 @@
 "Control what content you see on your timeline" = "Control what content you see on your timeline";
 "User Actions" = "User Actions";
 "Block this user" = "Block this user";
-"Hide posts with keywords" = "Hide posts with keywords";
-"Enter keywords separated by commas" = "Enter keywords separated by commas";
-"Content Types" = "Content Types";
-"Filter profanity" = "Filter profanity";
-"Filter violent content" = "Filter violent content";
-"Filter adult content" = "Filter adult content";
 "How Content Filtering Works" = "How Content Filtering Works";
-"Filtered content will be hidden from your timeline" = "Filtered content will be hidden from your timeline";
-"You can always change these settings later" = "You can always change these settings later";
 "Blocking users prevents them from interacting with you" = "Blocking users prevents them from interacting with you";
 "Apply Filters" = "Apply Filters";
 "User blocked successfully" = "User blocked successfully";
-"Content filters applied" = "Content filters applied";
 "Failed to apply filters" = "Failed to apply filters";
 
 // MARK: - Reporting

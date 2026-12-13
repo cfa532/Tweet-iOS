@@ -13,7 +13,6 @@
 		1A1A1A1A1A1A1A1A1A1A1A24 /* HomeViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A1A1A1A1A1A1A1A1A1A1A25 /* HomeViewModel.swift */; };
 		1A1A1A1A1A1A1A1A1A1A1A26 /* ComposeTweetView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A1A1A1A1A1A1A1A1A1A1A27 /* ComposeTweetView.swift */; };
 		1A1A1A1A1A1A1A1A1A1A1A28 /* ComposeTweetViewModel.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A1A1A1A1A1A1A1A1A1A1A29 /* ComposeTweetViewModel.swift */; };
-		1A1A1A1A1A1A1A1A1A1A1A2A /* PollCreationView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 1A1A1A1A1A1A1A1A1A1A1A2B /* PollCreationView.swift */; };
 		1A3CFE1B1A1BAFD64F6CD639 /* MediaGridUIView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8C8AA408976B03795C73F218 /* MediaGridUIView.swift */; };
 		1A510F6D811F4CE89FC9FE05 /* TweetTableView.swift in Sources */ = {isa = PBXBuildFile; fileRef = E2C260FE784A43EF9772A398 /* TweetTableView.swift */; };
 		326BBBB32DFA4E70BEDBF1CD /* GlobalImageLoadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 68C25B0E0F984E038FE22DE1 /* GlobalImageLoadManager.swift */; };
@@ -175,7 +174,6 @@
 		1A1A1A1A1A1A1A1A1A1A1A25 /* HomeViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = HomeViewModel.swift; path = Sources/Features/Home/HomeViewModel.swift; sourceTree = SOURCE_ROOT; };
 		1A1A1A1A1A1A1A1A1A1A1A27 /* ComposeTweetView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ComposeTweetView.swift; path = Sources/Features/Compose/ComposeTweetView.swift; sourceTree = SOURCE_ROOT; };
 		1A1A1A1A1A1A1A1A1A1A1A29 /* ComposeTweetViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ComposeTweetViewModel.swift; path = Sources/Features/Compose/ComposeTweetViewModel.swift; sourceTree = SOURCE_ROOT; };
-		1A1A1A1A1A1A1A1A1A1A1A2B /* PollCreationView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = PollCreationView.swift; path = Sources/Features/Compose/PollCreationView.swift; sourceTree = SOURCE_ROOT; };
 		26C23D1D6A734A4BBAAF1B18 /* TweetTableViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweetTableViewCell.swift; sourceTree = "<group>"; };
 		272BC479AE354CCB82E251A3 /* TweetUploadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweetUploadManager.swift; sourceTree = "<group>"; };
 		287E3F71119D457C80AEAA81 /* MediaCellUIView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCellUIView.swift; sourceTree = "<group>"; };
@@ -500,7 +498,6 @@
 			children = (
 				1A1A1A1A1A1A1A1A1A1A1A27 /* ComposeTweetView.swift */,
 				1A1A1A1A1A1A1A1A1A1A1A29 /* ComposeTweetViewModel.swift */,
-				1A1A1A1A1A1A1A1A1A1A1A2B /* PollCreationView.swift */,
 				46E5B3562DDF74B500AEF31F /* CommentComposeView.swift */,
 				46E5B3582DE005EC00AEF31F /* ThumbnailView.swift */,
 				46B03D862E48866C000E08DF /* ReplyEditorView.swift */,
@@ -968,7 +965,6 @@
 				46E5B3572DDF74B500AEF31F /* CommentComposeView.swift in Sources */,
 				46B95F4E2E0F98CE00D81590 /* ThemeManager.swift in Sources */,
 				46B1F4E02E05AF3700B3CE6C /* HLSVideoProcessor.swift in Sources */,
-				1A1A1A1A1A1A1A1A1A1A1A2A /* PollCreationView.swift in Sources */,
 				468F19EF2E5FEA850085BFE5 /* VideoLoadingManager.swift in Sources */,
 				46BF10022F60A1B00042C1A0 /* BackgroundTweetPrefetcher.swift in Sources */,
 				464EA3522EEAE39C00FC6AD1 /* VideoPlaybackSettings.swift in Sources */,
