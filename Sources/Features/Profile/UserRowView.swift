@@ -33,7 +33,13 @@ actor UserRowLoadGate {
         return try await operation()
     }
 
-    private func acquire() async throws {
+    /// Runs `operation` on a permit already taken with `acquire()`, then gives it back.
+    func withAcquiredPermit<T>(_ operation: @Sendable () async throws -> T) async throws -> T {
+        defer { release() }
+        return try await operation()
+    }
+
+    func acquire() async throws {
         try Task.checkCancellation()
         if activeCount < limit {
             activeCount += 1
@@ -327,26 +333,19 @@ struct UserRowView: View {
                     return
                 }
                 
-                // Give up after 15s, as Android and the web do: a deleted user's lookup can
-                // retry for much longer, and the row would spin until it finished. The limit
-                // covers the wait for a load slot too, so the spinner never outlasts it.
-                let fetchedUser = try await withThrowingTaskGroup(of: User?.self) { group in
-                    group.addTask {
-                        try await UserRowLoadGate.shared.withPermit {
-                            guard !Task.isCancelled else {
-                                throw CancellationError()
-                            }
-                            userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
-                            return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
-                        }
+                // As on Android: the row gives up after 15s, but only the lookup counts a
+                // failure. The 15s start once the row holds a load slot, so time spent queued
+                // behind other users' lookups never makes this user look failed. The lookup
+                // holds the slot until it ends and outlives a row that gave up, so a hung
+                // lookup still finishes and counts its own failure.
+                try await UserRowLoadGate.shared.acquire()
+                let lookup = Task {
+                    try await UserRowLoadGate.shared.withAcquiredPermit {
+                        userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
+                        return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
                     }
-                    group.addTask {
-                        try await Task.sleep(for: Self.loadTimeout)
-                        throw UserRowLoadTimeout()
-                    }
-                    defer { group.cancelAll() }
-                    return try await group.next()!
                 }
+                let fetchedUser = try await Self.result(of: lookup, within: Self.loadTimeout)
                 
                 // Check if task should be cancelled before processing
                 guard taskCancellationToken == currentCancellationToken else {
@@ -388,6 +387,37 @@ struct UserRowView: View {
                     reason: "fetchUser threw after retries"
                 )
             }
+        }
+    }
+
+    /// Waits up to `timeout` for `lookup`, then stops waiting and leaves it running (throws
+    /// `UserRowLoadTimeout`). Cancelling the caller while it waits cancels the lookup.
+    private static func result(of lookup: Task<User?, Error>, within timeout: Duration) async throws -> User? {
+        let (outcomes, outcome) = AsyncStream.makeStream(of: Result<User?, Error>?.self)
+        let waiter = Task { outcome.yield(await lookup.result) }
+        let timer = Task {
+            try? await Task.sleep(for: timeout)
+            outcome.yield(nil)
+        }
+        defer {
+            waiter.cancel()
+            timer.cancel()
+            outcome.finish()
+        }
+        let first = await withTaskCancellationHandler {
+            var iterator = outcomes.makeAsyncIterator()
+            return await iterator.next()
+        } onCancel: {
+            lookup.cancel()
+        }
+        try Task.checkCancellation()
+        switch first {
+        case .some(.some(let result)):
+            return try result.get()
+        case .some(.none):
+            throw UserRowLoadTimeout()
+        case .none:
+            throw CancellationError()
         }
     }
 
