@@ -1782,7 +1782,9 @@ public class LocalHTTPServer: @unchecked Sendable {
     ) {
         let taskKey = UUID()
         let logPath = hlsLogPath(for: url, mediaID: mediaID)
-        let task = connectionPool.downloadTask(with: url) { [weak self] tempURL, response, error in
+        // A data task, not a download task: a cancelled or timed-out download task
+        // leaves its partial file in tmp for a resume that never comes.
+        let task = connectionPool.dataTask(with: url) { [weak self] data, response, error in
             guard let self = self else {
                 completion?()
                 return
@@ -1870,11 +1872,11 @@ public class LocalHTTPServer: @unchecked Sendable {
                 return
             }
 
-            guard let tempURL = tempURL else {
+            guard let data = data else {
                 if !mediaID.isEmpty {
                     BlackList.shared.recordFailure(mediaID)
                 }
-                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) missing temp file")
+                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) missing body")
                 self.sendResponse(connection: connection, statusCode: 404, headers: [:], body: nil, completion: completion)
                 return
             }
@@ -1886,7 +1888,6 @@ public class LocalHTTPServer: @unchecked Sendable {
             }
 
             if self.isUsableCachedFile(atPath: cachePath) {
-                try? FileManager.default.removeItem(at: tempURL)
                 let attributes = try? FileManager.default.attributesOfItem(atPath: cachePath)
                 let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
                 let headers: [String: String] = [
@@ -1911,12 +1912,7 @@ public class LocalHTTPServer: @unchecked Sendable {
             do {
                 self.removeCachedFileCompleteMarker(atPath: cachePath)
                 try? FileManager.default.removeItem(at: cacheURL)
-                do {
-                    try FileManager.default.moveItem(at: tempURL, to: cacheURL)
-                } catch {
-                    try FileManager.default.copyItem(at: tempURL, to: cacheURL)
-                    try? FileManager.default.removeItem(at: tempURL)
-                }
+                try data.write(to: cacheURL, options: .atomic)
 
                 let attributes = try FileManager.default.attributesOfItem(atPath: cachePath)
                 let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0

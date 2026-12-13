@@ -797,13 +797,6 @@ class ImageCacheManager: @unchecked Sendable {
             }
 
             let task = Task<UIImage?, Never> {
-            var tempURL: URL?
-            defer {
-                // ✅ CRITICAL MEMORY FIX: Always clean up temp file, even on error
-                if let tempURL = tempURL {
-                    try? FileManager.default.removeItem(at: tempURL)
-                }
-            }
 
             do {
                 guard await self.waitForMemoryWindow(cacheKey: cacheKey, retryLabel: "[thumbnail]", priority: priority) else {
@@ -815,8 +808,9 @@ class ImageCacheManager: @unchecked Sendable {
                 request.timeoutInterval = Constants.IMAGE_LOAD_TIMEOUT
                 request.cachePolicy = .returnCacheDataElseLoad
                 
-                let downloadResult = try await self.imageSession.download(for: request)
-                tempURL = downloadResult.0  // Store for cleanup in defer
+                // Bytes, not a download file: a cancelled or timed-out download task leaves
+                // its partial file in tmp for a resume that never comes.
+                let downloadResult = try await self.imageSession.data(for: request)
                 
                 guard let httpResponse = downloadResult.1 as? HTTPURLResponse,
                       (200...299).contains(httpResponse.statusCode) else {
@@ -825,8 +819,7 @@ class ImageCacheManager: @unchecked Sendable {
                 }
                 
                 try Task.checkCancellation()
-                let data = try Data(contentsOf: downloadResult.0, options: .mappedIfSafe)
-                return self.cacheImageData(data, forKey: cacheKey)
+                return self.cacheImageData(downloadResult.0, forKey: cacheKey)
             } catch {
                 print("Error loading image from \(url): \(error.localizedDescription)")
                 return nil
@@ -912,13 +905,6 @@ class ImageCacheManager: @unchecked Sendable {
             }
 
             let task = Task<UIImage?, Never> {
-            var tempURL: URL?
-            defer {
-                // ✅ CRITICAL MEMORY FIX: Always clean up temp file, even on error
-                if let tempURL = tempURL {
-                    try? FileManager.default.removeItem(at: tempURL)
-                }
-            }
 
             do {
                 guard await self.waitForMemoryWindow(cacheKey: cacheKey, retryLabel: "[original]", priority: priority) else {
@@ -930,8 +916,9 @@ class ImageCacheManager: @unchecked Sendable {
                 request.timeoutInterval = Constants.IMAGE_LOAD_TIMEOUT
                 request.cachePolicy = .returnCacheDataElseLoad
                 
-                let downloadResult = try await self.imageSession.download(for: request)
-                tempURL = downloadResult.0  // Store for cleanup in defer
+                // Bytes, not a download file: a cancelled or timed-out download task leaves
+                // its partial file in tmp for a resume that never comes.
+                let downloadResult = try await self.imageSession.data(for: request)
                 
                 guard let httpResponse = downloadResult.1 as? HTTPURLResponse,
                       (200...299).contains(httpResponse.statusCode) else {
@@ -942,9 +929,9 @@ class ImageCacheManager: @unchecked Sendable {
                 // full-resolution decode and preview replacement nobody will show.
                 try Task.checkCancellation()
                 
-                let image = UIImage(contentsOfFile: downloadResult.0.path).map(decodedForDisplay)
+                let image = UIImage(data: downloadResult.0).map(decodedForDisplay)
                 if image == nil {
-                    print("Error loading original image from disk (nil) at \(downloadResult.0)")
+                    print("Error decoding original image (nil) from \(url)")
                 }
                 
                 // Replace compressed cache if requested
@@ -1086,13 +1073,6 @@ class ImageCacheManager: @unchecked Sendable {
     
     private func startAvatarLoad(cacheKey: String, url: URL, attachment: MimeiFileType, baseUrl: URL) async -> UIImage? {
         let task = Task<UIImage?, Never> {
-            var tempURL: URL?
-            defer {
-                // ✅ CRITICAL MEMORY FIX: Always clean up temp file, even on error
-                if let tempURL = tempURL {
-                    try? FileManager.default.removeItem(at: tempURL)
-                }
-            }
             
             do {
                 guard await self.waitForMemoryWindow(cacheKey: cacheKey, retryLabel: "[avatar]") else {
@@ -1104,8 +1084,9 @@ class ImageCacheManager: @unchecked Sendable {
                 request.timeoutInterval = Constants.IMAGE_LOAD_TIMEOUT
                 request.cachePolicy = .returnCacheDataElseLoad
                 
-                let downloadResult = try await self.imageSession.download(for: request)
-                tempURL = downloadResult.0  // Store for cleanup in defer
+                // Bytes, not a download file: a cancelled or timed-out download task leaves
+                // its partial file in tmp for a resume that never comes.
+                let downloadResult = try await self.imageSession.data(for: request)
                 
                 guard let httpResponse = downloadResult.1 as? HTTPURLResponse,
                       (200...299).contains(httpResponse.statusCode) else {
@@ -1113,8 +1094,7 @@ class ImageCacheManager: @unchecked Sendable {
                     return nil
                 }
                 
-                let data = try Data(contentsOf: downloadResult.0, options: .mappedIfSafe)
-                self.cacheImageData(data, for: attachment)
+                self.cacheImageData(downloadResult.0, for: attachment)
                 
                 return self.getCompressedImage(for: attachment)
             } catch {
