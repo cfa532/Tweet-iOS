@@ -8,6 +8,40 @@ class AppState: ObservableObject {
     @Published var error: Error?
     @Published var isLoading = true  // Add loading state
     @Published var canShowCachedContent = false  // Allow showing cached content immediately
+    private var appEntryRetryObserver: NSObjectProtocol?
+
+    /// The startup entry lookup is otherwise tried once. On the first launch on an
+    /// iPhone that asks "Allow … to use WLAN & cellular data?", iOS denies every request
+    /// until that prompt is answered, so the lookup fails and a guest never gets the
+    /// alphaId tweets. Answering the prompt reactivates the app: retry on each
+    /// activation until the lookup succeeds. Success posts .appUserReady, which
+    /// reloads the feed and opens the alphaId profile.
+    private func retryAppEntryOnActivation() {
+        guard appEntryRetryObserver == nil else { return }
+        appEntryRetryObserver = NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil,
+            queue: .main
+        ) { [weak self] _ in
+            MainActor.assumeIsolated {
+                guard let self else { return }
+                Task {
+                    do {
+                        try await HproseInstance.shared.initAppEntry()
+                    } catch {
+                        print("DEBUG: [AppState] initAppEntry retry on activation failed: \(error)")
+                        return
+                    }
+                    self.isInitialized = true
+                    self.error = nil
+                    if let observer = self.appEntryRetryObserver {
+                        NotificationCenter.default.removeObserver(observer)
+                        self.appEntryRetryObserver = nil
+                    }
+                }
+            }
+        }
+    }
     
     func initialize() async {
         // Initialize basic components first (no network calls)
@@ -66,6 +100,7 @@ class AppState: ObservableObject {
                     // Mark HproseInstance initialization as complete even on failure
                     // This allows user fetches to proceed with resolved IPs
                     HproseInstance.shared.markInitializationComplete()
+                    self.retryAppEntryOnActivation()
                 }
                 print("DEBUG: [AppState] initAppEntry failed but marking initialization complete: \(error)")
             }
