@@ -5029,6 +5029,11 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Invalid response format from server", comment: "Server response error")])
             }
 
+            // A committed toggle returns the user record (current nodes) or the
+            // tweet (older nodes). A reply with neither confirms nothing.
+            guard response["user"] is [String: Any] || response["tweet"] is [String: Any] else {
+                throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: "\(entry) did not confirm the saved-list change"])
+            }
             var updatedUser: User?
             var updatedTweet: Tweet?
             if let userDict = response["user"] as? [String: Any] {
