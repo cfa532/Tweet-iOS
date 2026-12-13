@@ -72,7 +72,14 @@ struct ReplyEditorView: View {
             }
         }
         .appSheet(isPresented: $showImagePicker) {
-            PhotosPicker("Select Media", selection: $selectedItems, matching: .any(of: [.images, .videos]))
+            // Same picker settings as MediaPicker: original encoding, library item IDs.
+            PhotosPicker(
+                "Select Media",
+                selection: $selectedItems,
+                matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .current,
+                photoLibrary: .shared()
+            )
         }
         .appSheet(isPresented: $showLoginSheet) {
             LoginView()

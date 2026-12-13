@@ -380,7 +380,11 @@ struct ThumbnailView: View {
     }
 
     private func generatePhotoLibraryVideoThumbnail() async -> UIImage? {
-        guard let itemIdentifier = item.itemIdentifier else { return nil }
+        // Only with access the user already granted: asking Photos for an asset
+        // otherwise raises the system's full-access prompt on every first attach.
+        let status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+        guard status == .authorized || status == .limited,
+              let itemIdentifier = item.itemIdentifier else { return nil }
 
         let result = PHAsset.fetchAssets(withLocalIdentifiers: [itemIdentifier], options: nil)
         guard let asset = result.firstObject, asset.mediaType == .video else { return nil }

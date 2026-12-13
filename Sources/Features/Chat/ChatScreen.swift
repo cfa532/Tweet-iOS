@@ -217,6 +217,11 @@ struct ChatScreen: View {
         let localAttachments = pending.reduce(into: [String: HproseInstance.PendingTweetUpload.ItemData]()) {
             $0[$1.record.mid] = $1.itemData.first
         }
+        let localVideoURLs = pending.reduce(into: [String: URL]()) { urls, upload in
+            if let name = upload.itemData.first?.videoFile {
+                urls[upload.record.mid] = TweetUploadManager.videoFileURL(name, uploadID: upload.id)
+            }
+        }
         let displayedMessages = (messages + pending.map { upload in
             ChatMessage(
                 id: upload.record.mid,
@@ -261,6 +266,7 @@ struct ChatScreen: View {
                             message: message,
                             attachmentWidth: attachmentWidth,
                             pendingAttachment: localAttachments[message.id],
+                            pendingVideoURL: localVideoURLs[message.id],
                             allMessages: displayedMessages,
                             currentIndex: index,
                             isChatScreenVisible: isChatScreenVisible,
@@ -1247,7 +1253,9 @@ struct ChatScreen: View {
             
             // Get the type identifier to determine media type
             let typeIdentifier = itemData.typeIdentifier
-            print("[ChatScreen] Type identifier: \(typeIdentifier), data size: \(itemData.data.count) bytes")
+            // A video is staged as a file (empty data); its size is fileSize.
+            let byteCount = itemData.fileSize ?? Int64(itemData.data.count)
+            print("[ChatScreen] Type identifier: \(typeIdentifier), size: \(byteCount) bytes")
             
             // Determine media type from type identifier
             let typeIdLower = typeIdentifier.lowercased()
@@ -1268,7 +1276,7 @@ struct ChatScreen: View {
             let tempAttachment = MimeiFileType(
                 mid: UUID().uuidString,
                 mediaType: mediaType,
-                size: Int64(itemData.data.count),
+                size: byteCount,
                 fileName: itemData.fileName,
                 url: nil
             )
@@ -1439,10 +1447,13 @@ struct AttachmentButtonView: View {
     @State private var hasLongPressed = false
     
     var body: some View {
+        // .current: the original file, not a Photos re-encode (see MediaPicker);
+        // a picked video is staged as a file before Send is enabled.
         PhotosPicker(
             selection: $selectedPhotos,
             maxSelectionCount: 1,
-            matching: .any(of: [.images, .videos])
+            matching: .any(of: [.images, .videos]),
+            preferredItemEncoding: .current
         ) {
             Image(systemName: "paperclip")
                 .font(.system(size: 20))

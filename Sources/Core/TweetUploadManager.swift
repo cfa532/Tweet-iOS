@@ -67,8 +67,11 @@ final class TweetUploadManager {
         
         // Video needs special processing (normalization, HLS conversion)
         if mediaType == .video {
+            // A video that arrived as data (a picked document): processing works on a file.
+            let videoURL = try HproseInstance.MediaProcessor.writeTemporaryVideo(data, fileName: fileName)
+            defer { try? FileManager.default.removeItem(at: videoURL.deletingLastPathComponent()) }
             return try await HproseInstance.MediaProcessor.processVideo(
-                data: data,
+                inputURL: videoURL,
                 typeIdentifier: typeIdentifier,
                 fileName: fileName,
                 referenceId: referenceId,
@@ -188,19 +191,27 @@ final class TweetUploadManager {
                 do {
                     let count = pending.itemData.count
                     let operationID = pending.id
+                    let progress: @Sendable (String, Int) -> Void = { message, percent in
+                        Task { @MainActor in
+                            UploadProgressManager.shared.updateProgress(
+                                stage: .uploadingAttachments, message: message,
+                                progress: 0.05 + 0.7 * (Double(index) + Double(percent) / 100) / Double(count),
+                                operationID: operationID)
+                        }
+                    }
                     (attachment, jobId) = try await User.$reusesResolvedWritableUrl.withValue(writeRouteResolved) {
-                        try await uploadToIPFS(
+                        if let videoFile = item.videoFile {
+                            return try await HproseInstance.MediaProcessor.processVideo(
+                                inputURL: Self.mediaDirectory(id: operationID).appendingPathComponent(videoFile),
+                                typeIdentifier: item.typeIdentifier, fileName: item.fileName,
+                                referenceId: nil, noResample: item.noResample,
+                                appUser: uploadUser, appId: hproseInstance.appId,
+                                progressCallback: progress)
+                        }
+                        return try await uploadToIPFS(
                             data: item.data, typeIdentifier: item.typeIdentifier,
                             fileName: item.fileName, noResample: item.noResample,
-                            uploadUser: uploadUser,
-                            progressCallback: { message, percent in
-                                Task { @MainActor in
-                                    UploadProgressManager.shared.updateProgress(
-                                        stage: .uploadingAttachments, message: message,
-                                        progress: 0.05 + 0.7 * (Double(index) + Double(percent) / 100) / Double(count),
-                                        operationID: operationID)
-                                }
-                            })
+                            uploadUser: uploadUser, progressCallback: progress)
                     }
                     guard attachment != nil else { throw uploadError("Failed to upload attachment") }
                     writeRouteResolved = true
@@ -216,6 +227,7 @@ final class TweetUploadManager {
             guard let attachment else { throw uploadError("Failed to upload attachment") }
             pending.itemData[index] = PendingTweetUpload.ItemData(
                 identifier: item.identifier, typeIdentifier: item.typeIdentifier, data: item.data,
+                videoFile: item.videoFile,
                 fileName: item.fileName, noResample: item.noResample, videoJobId: jobId,
                 cid: attachment.mid, aspectRatio: attachment.aspectRatio,
                 fileSize: attachment.size, mediaType: attachment.type.rawValue,
@@ -233,7 +245,12 @@ final class TweetUploadManager {
                 // Save the accepted video/HLS job before optional poster work, so
                 // interruption here never loses the resumable video receipt.
                 do {
-                    let posterData = try await HproseInstance.MediaProcessor.makeVideoPoster(from: item.data, fileName: item.fileName)
+                    let posterData = if let videoFile = item.videoFile {
+                        try await HproseInstance.MediaProcessor.makeVideoPoster(
+                            at: Self.mediaDirectory(id: pending.id).appendingPathComponent(videoFile))
+                    } else {
+                        try await HproseInstance.MediaProcessor.makeVideoPoster(from: item.data, fileName: item.fileName)
+                    }
                     try Task.checkCancellation()
                     let base = (item.fileName as NSString).deletingPathExtension
                     let poster = try await HproseInstance.MediaProcessor.uploadRegularFile(
@@ -397,6 +414,7 @@ final class TweetUploadManager {
                     let item = pending.itemData[index]
                     pending.itemData[index] = PendingTweetUpload.ItemData(
                         identifier: item.identifier, typeIdentifier: item.typeIdentifier, data: item.data,
+                        videoFile: item.videoFile,
                         fileName: item.fileName, noResample: item.noResample, cid: cid,
                         aspectRatio: item.aspectRatio, fileSize: item.fileSize, mediaType: item.mediaType,
                         previewMid: item.previewMid)
@@ -428,6 +446,15 @@ final class TweetUploadManager {
             var values = URLResourceValues()
             values.isExcludedFromBackup = true
             try directoryURL.setResourceValues(values)
+            // The first save takes ownership of the picked videos: they move out of
+            // the system-purged temporary folder into this upload's own folder.
+            let media = Self.mediaDirectory(id: pending.id)
+            for name in pending.itemData.compactMap(\.videoFile) {
+                let staged = Self.stagingDirectory.appendingPathComponent(name)
+                guard FileManager.default.fileExists(atPath: staged.path) else { continue }
+                try FileManager.default.createDirectory(at: media, withIntermediateDirectories: true)
+                try FileManager.default.moveItem(at: staged, to: media.appendingPathComponent(name))
+            }
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .millisecondsSince1970
             try encoder.encode(pending).write(to: Self.pendingURL(pending),
@@ -436,16 +463,18 @@ final class TweetUploadManager {
     }
 
     func removePendingUpload(_ pending: PendingTweetUpload) async throws {
-        try await removePendingUpload(at: Self.pendingURL(pending))
+        try await removePendingUpload(at: Self.pendingURL(pending), id: pending.id)
     }
 
     func removePendingUpload(id: UUID) async throws {
-        try await removePendingUpload(at: Self.pendingURL(id: id))
+        try await removePendingUpload(at: Self.pendingURL(id: id), id: id)
     }
 
-    private func removePendingUpload(at url: URL) async throws {
+    private func removePendingUpload(at url: URL, id: UUID) async throws {
         try await Task.detached(priority: .utility) {
-            if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+            for file in [url, Self.mediaDirectory(id: id)] where FileManager.default.fileExists(atPath: file.path) {
+                try FileManager.default.removeItem(at: file)
+            }
         }.value
     }
 
@@ -503,6 +532,25 @@ final class TweetUploadManager {
     nonisolated private static var pendingDirectory: URL {
         FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("PendingUploads", isDirectory: true)
+    }
+
+    /// Where a picked video waits until its upload is saved. Temporary, so a pick
+    /// that is never posted is purged by the system.
+    nonisolated static var stagingDirectory: URL {
+        FileManager.default.temporaryDirectory.appendingPathComponent("UploadStaging", isDirectory: true)
+    }
+
+    /// Where an item's video file is now: its upload's folder once the upload is
+    /// saved, the staging folder before that.
+    nonisolated static func videoFileURL(_ name: String, uploadID: UUID) -> URL {
+        let saved = mediaDirectory(id: uploadID).appendingPathComponent(name)
+        return FileManager.default.fileExists(atPath: saved.path) ? saved : stagingDirectory.appendingPathComponent(name)
+    }
+
+    /// The videos a saved upload owns; removed with the upload.
+    nonisolated private static func mediaDirectory(id: UUID) -> URL {
+        pendingDirectory.appendingPathComponent("Media", isDirectory: true)
+            .appendingPathComponent(id.uuidString, isDirectory: true)
     }
 }
 
@@ -625,7 +673,13 @@ extension TweetUploadManager {
         struct ItemData: Codable, Sendable {
             let identifier: String
             let typeIdentifier: String
+            /// The item's bytes. Empty when `videoFile` holds them.
             let data: Data
+            /// A video stays a file from the picker to the upload instead of living in
+            /// `data`, which kept the whole video in memory and in every saved checkpoint.
+            /// The name of a file in `stagingDirectory` until the upload is first saved,
+            /// then in `mediaDirectory(id:)` of its upload (see `savePendingUpload`).
+            let videoFile: String?
             let fileName: String
             let noResample: Bool
             let videoJobId: String? // Per-item job ID for video processing
@@ -635,10 +689,11 @@ extension TweetUploadManager {
             let mediaType: String? // MediaType (Image, Video, hls_video, etc.)
             var previewMid: String? // Uploaded image preview or video poster, if any
             
-            init(identifier: String, typeIdentifier: String, data: Data, fileName: String, noResample: Bool = false, videoJobId: String? = nil, cid: String? = nil, aspectRatio: Float? = nil, fileSize: Int64? = nil, mediaType: String? = nil, previewMid: String? = nil) {
+            init(identifier: String, typeIdentifier: String, data: Data, videoFile: String? = nil, fileName: String, noResample: Bool = false, videoJobId: String? = nil, cid: String? = nil, aspectRatio: Float? = nil, fileSize: Int64? = nil, mediaType: String? = nil, previewMid: String? = nil) {
                 self.identifier = identifier
                 self.typeIdentifier = typeIdentifier
                 self.data = data
+                self.videoFile = videoFile
                 self.fileName = fileName
                 self.noResample = noResample
                 self.videoJobId = videoJobId

@@ -55,10 +55,17 @@ struct MediaPicker: View {
     var body: some View {
         HStack(spacing: 16) {
             // PhotosPicker
+            // .current hands over the original file instead of letting Photos
+            // re-encode it (HEVC video -> H.264), which took seconds for a long
+            // video; uploads normalize videos and convert HEIC/RAW photos
+            // themselves. photoLibrary gives items an itemIdentifier, so the
+            // editor can take a video's thumbnail from Photos.
             PhotosPicker(
                 selection: $selectedItems,
                 maxSelectionCount: maxSelectionCount,
-                matching: .any(of: [.images, .videos])
+                matching: .any(of: [.images, .videos]),
+                preferredItemEncoding: .current,
+                photoLibrary: .shared()
             ) {
                 Image(systemName: "photo")
                     .foregroundColor(.blue)
@@ -487,6 +494,14 @@ struct MediaUploadHelper {
 
     /// A PhotosPicker image or video; nil when the picker hands back no data.
     static func itemData(for item: PhotosPickerItem) async throws -> ItemData? {
+        // A video is taken as a file and staged on disk, never loaded into memory.
+        // The first content type decides, as for typeIdentifier below.
+        if let movieType = item.supportedContentTypes.first, movieType.conforms(to: .movie) {
+            guard let picked = try await item.loadTransferable(type: PickedVideoFile.self) else { return nil }
+            let filename = "\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString).\(getFileExtension(for: movieType.identifier))"
+            return try stageVideo(at: picked.url, moving: true, typeIdentifier: movieType.identifier,
+                                  fileName: filename, identifier: item.itemIdentifier ?? UUID().uuidString)
+        }
         do {
             guard var data = try await item.loadTransferable(type: Data.self) else { return nil }
             print("DEBUG: Successfully loaded media data: \(data.count) bytes")
@@ -494,10 +509,12 @@ struct MediaUploadHelper {
             // Get the type identifier and determine file extension
             var typeIdentifier = item.supportedContentTypes.first?.identifier ?? "public.image"
 
-            // HEIC/HEIF, the iPhone photo format, cannot be shown by Chrome,
-            // Edge or Firefox. Post it as JPEG at 80%, as camera shots below
-            // are, and as TweetWeb and Android post it.
-            if let type = UTType(typeIdentifier), type.conforms(to: .heic) || type.conforms(to: .heif) {
+            // HEIC/HEIF, the iPhone photo format, and RAW (ProRAW DNG, which the
+            // picker hands over unconverted) cannot be shown by Chrome, Edge or
+            // Firefox. Post them as JPEG at 80%, as camera shots below are, and
+            // as TweetWeb and Android post HEIC.
+            if let type = UTType(typeIdentifier),
+               type.conforms(to: .heic) || type.conforms(to: .heif) || type.conforms(to: .rawImage) {
                 let heic = data
                 guard let jpeg = await Task.detached(operation: {
                     UIImage(data: heic)?.jpegData(compressionQuality: 0.8)
@@ -557,22 +574,28 @@ struct MediaUploadHelper {
 
     /// A camera video.
     static func itemData(forCameraVideo videoURL: URL) throws -> ItemData {
-        do {
-            let videoData = try Data(contentsOf: videoURL)
-            let timestamp = Int(Date().timeIntervalSince1970)
-            let filename = "\(timestamp)_\(UUID().uuidString).mov"
-            print("📎 [MediaUpload] Prepared camera video: typeIdentifier=video/quicktime, extension=mov, size=\(videoData.count) bytes")
-            return ItemData(
-                identifier: UUID().uuidString,
-                typeIdentifier: "video/quicktime",
-                data: videoData,
-                fileName: filename,
-                noResample: false
-            )
-        } catch {
-            print("Error reading camera video data: \(error)")
-            throw error
+        // Copied, not moved: the editor still shows the recording from `videoURL`.
+        let filename = "\(Int(Date().timeIntervalSince1970))_\(UUID().uuidString).mov"
+        return try stageVideo(at: videoURL, moving: false, typeIdentifier: "video/quicktime",
+                              fileName: filename, identifier: UUID().uuidString)
+    }
+
+    /// Puts a video file in the upload staging folder; the upload takes it from
+    /// there when it is first saved (`TweetUploadManager.savePendingUpload`).
+    private static func stageVideo(at url: URL, moving: Bool, typeIdentifier: String,
+                                   fileName: String, identifier: String) throws -> ItemData {
+        let directory = TweetUploadManager.stagingDirectory
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let staged = directory.appendingPathComponent(fileName)
+        if moving {
+            try FileManager.default.moveItem(at: url, to: staged)
+        } else {
+            try FileManager.default.copyItem(at: url, to: staged)
         }
+        let size = (try FileManager.default.attributesOfItem(atPath: staged.path)[.size] as? Int64) ?? 0
+        print("📎 [MediaUpload] Staged video: typeIdentifier=\(typeIdentifier), size=\(size) bytes")
+        return ItemData(identifier: identifier, typeIdentifier: typeIdentifier, data: Data(),
+                        videoFile: fileName, fileName: fileName, noResample: false, fileSize: size)
     }
 
     /// A document file (PDF, Word, Excel, etc.).

@@ -65,6 +65,8 @@ struct ChatMessageView: View {
     let message: ChatMessage
     let attachmentWidth: CGFloat
     let pendingAttachment: HproseInstance.PendingTweetUpload.ItemData?
+    /// Where a pending video attachment's file is; its `data` is empty.
+    let pendingVideoURL: URL?
     let allMessages: [ChatMessage] // Stable reference to compute properties
     let currentIndex: Int          // Stable index to compute properties
     let isChatScreenVisible: Bool
@@ -167,7 +169,7 @@ struct ChatMessageView: View {
 
                 // Row 2: Attachments
                 if let pendingAttachment {
-                    PendingChatAttachmentView(attachment: pendingAttachment, width: attachmentWidth)
+                    PendingChatAttachmentView(attachment: pendingAttachment, videoURL: pendingVideoURL, width: attachmentWidth)
                 } else if let attachments = message.attachments, !attachments.isEmpty {
                     HStack(spacing: 4) {
                         Group {
@@ -415,6 +417,7 @@ private enum ChatAttachmentActions {
 
 private struct PendingChatAttachmentView: View {
     let attachment: HproseInstance.PendingTweetUpload.ItemData
+    let videoURL: URL?
     let width: CGFloat
     @State private var thumbnail: CGImage?
 
@@ -476,14 +479,17 @@ private struct PendingChatAttachmentView: View {
         .task {
             guard isImage || isVideo else { return }
             let item = attachment
+            let videoURL = videoURL
             let preview = await Task.detached(priority: .userInitiated) { () -> CGImage? in
                 if isVideo {
-                    let url = FileManager.default.temporaryDirectory
+                    // The staged video file; a video sent as a document has its bytes in data.
+                    let tempURL: URL? = videoURL == nil ? FileManager.default.temporaryDirectory
                         .appendingPathComponent(UUID().uuidString)
-                        .appendingPathExtension((item.fileName as NSString).pathExtension)
-                    defer { try? FileManager.default.removeItem(at: url) }
+                        .appendingPathExtension((item.fileName as NSString).pathExtension) : nil
+                    defer { if let tempURL { try? FileManager.default.removeItem(at: tempURL) } }
                     do {
-                        try item.data.write(to: url)
+                        if let tempURL { try item.data.write(to: tempURL) }
+                        guard let url = videoURL ?? tempURL else { return nil }
                         let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
                         generator.appliesPreferredTrackTransform = true
                         generator.maximumSize = CGSize(width: 600, height: 600)

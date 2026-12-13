@@ -6164,8 +6164,29 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         ///    - > 50MB: HLS conversion based on resolution
         ///      * resolution > 480p: HLS with 720p + 480p variants
         ///      * resolution ≤ 480p: HLS with 480p variant only
+        /// Writes a video that arrived as data to a file of its own folder, named with a
+        /// video extension for AVFoundation/FFmpeg. The caller removes the folder.
+        static func writeTemporaryVideo(_ data: Data, fileName: String?) throws -> URL {
+            let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+            let originalFileName = fileName ?? "video.mp4"
+            let fileExtension = (originalFileName as NSString).pathExtension.lowercased()
+            let baseFileName = (originalFileName as NSString).deletingPathExtension
+            let properFileName: String
+            if fileExtension.isEmpty || fileExtension == "file" || !["mp4", "mov", "m4v", "mkv", "avi", "wmv", "flv", "webm", "3gp"].contains(fileExtension) {
+                properFileName = "\(baseFileName).mp4"
+            } else {
+                properFileName = originalFileName
+            }
+            let url = tempDir.appendingPathComponent(properFileName)
+            try data.write(to: url)
+            return url
+        }
+
+        /// Normalizes and uploads the video at `inputURL`, reading it from disk rather
+        /// than holding it in memory. The caller owns `inputURL`; it is not modified.
         static func processVideo(
-            data: Data,
+            inputURL originalVideoURL: URL,
             typeIdentifier: String,
             fileName: String?,
             referenceId: String?,
@@ -6180,22 +6201,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             defer {
                 try? FileManager.default.removeItem(at: tempDir)
             }
-            
-            // Ensure video file has proper .mp4 extension for AVFoundation/FFmpeg compatibility
-            let originalFileName = fileName ?? "video.mp4"
-            let fileExtension = (originalFileName as NSString).pathExtension.lowercased()
-            let baseFileName = (originalFileName as NSString).deletingPathExtension
-            
-            // Use .mp4 extension if file has wrong extension or no extension
-            let properFileName: String
-            if fileExtension.isEmpty || fileExtension == "file" || !["mp4", "mov", "m4v", "mkv", "avi", "wmv", "flv", "webm", "3gp"].contains(fileExtension) {
-                properFileName = "\(baseFileName).mp4"
-            } else {
-                properFileName = originalFileName
-            }
-            
-            let originalVideoURL = tempDir.appendingPathComponent(properFileName)
-            try data.write(to: originalVideoURL)
+            let originalSize = (try? FileManager.default.attributesOfItem(atPath: originalVideoURL.path)[.size] as? Int64) ?? 0
             
             // Step 1: Get original video resolution to decide if normalization is needed
             progressCallback?("Analyzing video...", 5)
@@ -6224,7 +6230,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             }
             
             hproseDebug("========== FIRST NORMALIZATION (Standardization) ==========")
-            hproseDebug("📹 [VIDEO UPLOAD] Original video: \(String(format: "%.1f", Double(data.count) / (1024 * 1024)))MB")
+            hproseDebug("📹 [VIDEO UPLOAD] Original video: \(String(format: "%.1f", Double(originalSize) / (1024 * 1024)))MB")
             hproseDebug("📹 [VIDEO UPLOAD] Purpose: Unified format for 50MB routing decision")
             
             progressCallback?("Normalizing video...", 10)
@@ -6244,7 +6250,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 hproseError("❌ [VIDEO UPLOAD] Video normalization failed, falling back to original video")
                 progressCallback?("Uploading original video...", 10)
                 let result = try await MediaProcessor.uploadRegularFile(
-                    data: data,
+                    fileAt: originalVideoURL,
                     typeIdentifier: typeIdentifier,
                     fileName: fileName,
                     referenceId: referenceId,
@@ -6256,8 +6262,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 return (result, nil)
             }
             
-            let videoData = try Data(contentsOf: normalizedVideoURL)
-            let videoSize = Int64(videoData.count)
+            let videoSize = (try FileManager.default.attributesOfItem(atPath: normalizedVideoURL.path)[.size] as? Int64) ?? 0
             
             // Get actual resolution from normalized video
             let normalizedVideoInfo = await HLSVideoProcessor.shared.getVideoInfo(filePath: normalizedVideoURL.path)
@@ -6287,7 +6292,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 // ≤ 50MB: progressive video route
                 progressCallback?("Uploading video...", 50)
                 let result = try await uploadRegularFile(
-                    data: videoData,
+                    fileAt: normalizedVideoURL,
                     typeIdentifier: "public.mpeg-4",
                     fileName: videoFileName,
                     referenceId: referenceId,
@@ -6317,7 +6322,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     }
                     progressCallback?("Uploading video...", 50)
                     let result = try await uploadRegularFile(
-                        data: videoData,
+                        fileAt: normalizedVideoURL,
                         typeIdentifier: "public.mpeg-4",
                         fileName: videoFileName,
                         referenceId: referenceId,
@@ -6340,7 +6345,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     hproseWarning("⚠️ [VIDEO UPLOAD] Cloud drive service not available, falling back to progressive video")
                     progressCallback?("Uploading video...", 50)
                     let result = try await uploadRegularFile(
-                        data: videoData,
+                        fileAt: normalizedVideoURL,
                         typeIdentifier: "public.mpeg-4",
                         fileName: videoFileName,
                         referenceId: referenceId,
@@ -6361,7 +6366,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     // High-quality variant uses actual resolution (capped at 720p)
                     hproseDebug("📹 [VIDEO UPLOAD] Resolution \(videoResolution)p > 480p: using HLS with \(min(videoResolution, 720))p + 480p variants")
                     return try await MediaProcessor.uploadVideoWithLocalHLSConversion(
-                        data: videoData,
+                        inputURL: normalizedVideoURL,
                         fileName: fileName,
                         referenceId: referenceId,
                         noResample: noResample,
@@ -6375,7 +6380,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     // Resolution ≤ 480p: HLS with 480p variant only
                     hproseDebug("📹 [VIDEO UPLOAD] Resolution \(videoResolution)p ≤ 480p: using HLS with 480p variant only")
                     return try await MediaProcessor.uploadVideoWithLocalHLSConversion(
-                        data: videoData,
+                        inputURL: normalizedVideoURL,
                         fileName: fileName,
                         referenceId: referenceId,
                         noResample: noResample,
@@ -6454,7 +6459,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         /// - Parameter singleVariant480p: If true, creates only 480p variant. If false, creates high-quality + 480p variants.
         /// - Parameter sourceVideoResolution: Actual video resolution (used to determine high-quality variant resolution, capped at 720p)
         private static func uploadVideoWithLocalHLSConversion(
-            data: Data,
+            inputURL originalVideoURL: URL,
             fileName: String?,
             referenceId: String?,
             noResample: Bool,
@@ -6469,32 +6474,11 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             // Log initial memory state
             VideoConversionService.shared.logMemoryUsage("start of HLS conversion")
             
-            // Create temporary directory for conversion
+            // Temporary directory for the conversion output; the input stays where it is.
             let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
             try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
-            
-            // Save original video to temp file - ensure proper .mp4 extension
+            let inputSize = (try FileManager.default.attributesOfItem(atPath: originalVideoURL.path)[.size] as? Int64) ?? 0
             let originalFileName = fileName ?? "video.mp4"
-            let fileExtension = (originalFileName as NSString).pathExtension.lowercased()
-            let baseFileName = (originalFileName as NSString).deletingPathExtension
-            
-            // Use .mp4 extension if file has wrong extension or no extension
-            let properFileName: String
-            if fileExtension.isEmpty || fileExtension == "file" || !["mp4", "mov", "m4v", "mkv", "avi", "wmv", "flv", "webm", "3gp"].contains(fileExtension) {
-                properFileName = "\(baseFileName).mp4"
-            } else {
-                properFileName = originalFileName
-            }
-            
-            let originalVideoURL = tempDir.appendingPathComponent(properFileName)
-
-            // Log memory before writing temp file
-            VideoConversionService.shared.logMemoryUsage("before writing temp video file")
-
-            try data.write(to: originalVideoURL)
-
-            // Log memory after writing temp file (this is where memory usage spikes)
-            VideoConversionService.shared.logMemoryUsage("after writing temp video file")
             
             // Get video info using AVFoundation
             let videoInfo = await HLSVideoProcessor.shared.getVideoInfo(filePath: originalVideoURL.path)
@@ -6504,7 +6488,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 videoAspectRatio = Float(info.displayWidth) / Float(info.displayHeight)
                 hproseDebug("DEBUG: [HLS CONVERSION] FFmpeg detected: \(info.width)x\(info.height), display: \(info.displayWidth)x\(info.displayHeight), rotation: \(info.rotation)°, aspect ratio: \(videoAspectRatio!)")
             } else {
-                videoAspectRatio = await MediaProcessor.getVideoAspectRatioWithFallback(from: data)
+                videoAspectRatio = await MediaProcessor.getVideoAspectRatioWithFallback(at: originalVideoURL)
                 hproseWarning("DEBUG: [HLS CONVERSION] Fallback to AVFoundation, aspect ratio: \(videoAspectRatio ?? 0.0)")
             }
             
@@ -6513,7 +6497,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 VideoConversionService.shared.convertVideoToHLS(
                     inputURL: originalVideoURL,
                     outputDirectory: tempDir,
-                    fileSizeBytes: Int64(data.count),
+                    fileSizeBytes: inputSize,
                     aspectRatio: videoAspectRatio,
                     singleVariant480p: singleVariant480p,
                     sourceVideoResolution: sourceVideoResolution,
@@ -6635,7 +6619,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let mimeiFileType = MimeiFileType(
                 mid: jobId,  // Temporarily use jobId as mid, will be replaced with CID after processing
                 mediaType: .hls_video,
-                size: Int64(data.count),
+                size: inputSize,
                 fileName: fileName,
                 timestamp: Date(timeIntervalSince1970: Date().timeIntervalSince1970),
                 aspectRatio: videoAspectRatio,
@@ -6730,9 +6714,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 let tempVideoURL = tempDir.appendingPathComponent("\(UUID().uuidString).mp4")
 
                 do {
-                    // Copy file data to temporary location with .mp4 extension
-                    let fileData = try Data(contentsOf: inputURL)
-                    try fileData.write(to: tempVideoURL)
+                    // Copy (APFS clones it) to a temporary location with .mp4 extension
+                    try FileManager.default.copyItem(at: inputURL, to: tempVideoURL)
                     
                     // Try to get video info using AVFoundation
                     let dimensions = await HLSVideoProcessor.shared.getVideoDimensions(filePath: tempVideoURL.path)
@@ -7440,9 +7423,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         }
         
         /// Get video aspect ratio with fallback to default values
-        private static func getVideoAspectRatioWithFallback(from data: Data) async -> Float? {
+        private static func getVideoAspectRatioWithFallback(at url: URL) async -> Float? {
             do {
-                let aspectRatio = try await getVideoAspectRatio(from: data)
+                let aspectRatio = try await getVideoAspectRatio(at: url)
                 if let ratio = aspectRatio, ratio > 0 {
                     return ratio
                 } else {
@@ -7464,7 +7447,31 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             appId: String,
             progressCallback: (@Sendable (String, Int) -> Void)? = nil
         ) async throws -> MimeiFileType {
-            hproseDebug("Uploading \(mediaType.rawValue): \(String(format: "%.1f", Double(data.count) / (1024 * 1024)))MB")
+            // Uploads read from a file; write the data once for every attempt.
+            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+            try data.write(to: tempURL)
+            defer { try? FileManager.default.removeItem(at: tempURL) }
+            return try await uploadRegularFile(
+                fileAt: tempURL, typeIdentifier: typeIdentifier, fileName: fileName,
+                referenceId: referenceId, mediaType: mediaType, appUser: appUser, appId: appId,
+                imageData: mediaType == .image ? data : nil, progressCallback: progressCallback)
+        }
+
+        /// Uploads the file at `fileURL` in chunks read from disk. `imageData` is the
+        /// same image in memory, for its aspect ratio and feed preview.
+        static func uploadRegularFile(
+            fileAt fileURL: URL,
+            typeIdentifier: String,
+            fileName: String?,
+            referenceId: String?,
+            mediaType: MediaType,
+            appUser: User,
+            appId: String,
+            imageData: Data? = nil,
+            progressCallback: (@Sendable (String, Int) -> Void)? = nil
+        ) async throws -> MimeiFileType {
+            let fileSize = (try FileManager.default.attributesOfItem(atPath: fileURL.path)[.size] as? Int64) ?? 0
+            hproseDebug("Uploading \(mediaType.rawValue): \(String(format: "%.1f", Double(fileSize) / (1024 * 1024)))MB")
             
             // Retry logic: a retry clears writableUrl, so it always resolves the host again.
             var lastError: Error?
@@ -7483,17 +7490,18 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     
                     // Try to upload with current writableUrl
                     let media = try await performUpload(
-                        data: data,
+                        fileURL: fileURL,
                         fileName: fileName,
                         referenceId: referenceId,
                         mediaType: mediaType,
+                        imageData: imageData,
                         uploadClient: uploadClient,
                         appId: appId,
                         progressCallback: progressCallback
                     )
-                    guard mediaType == .image else { return media }
+                    guard mediaType == .image, let imageData else { return media }
                     return await attachingPreview(
-                        to: media, imageData: data, fileName: fileName, referenceId: referenceId,
+                        to: media, imageData: imageData, fileName: fileName, referenceId: referenceId,
                         uploadClient: uploadClient, appId: appId
                     )
                     
@@ -7525,17 +7533,16 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         
         /// Performs the actual upload with the given client
         private static func performUpload(
-            data: Data,
+            fileURL tempURL: URL,
             fileName: String?,
             referenceId: String?,
             mediaType: MediaType,
+            imageData: Data?,
             uploadClient: HproseClient,
             appId: String,
             progressCallback: (@Sendable (String, Int) -> Void)? = nil
         ) async throws -> MimeiFileType {
-            let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
-            try data.write(to: tempURL)
-            defer { try? FileManager.default.removeItem(at: tempURL) }
+            let totalBytes = (try FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? Int64) ?? 0
             
             var offset: Int64 = 0
             let chunkSize = 1024 * 1024 // 1MB chunks
@@ -7571,7 +7578,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                         request["offset"] = offset
                         request["fsid"] = fsid
                         progressCallback?(NSLocalizedString("Uploading attachments...", comment: "Upload stage"),
-                                          Int(Double(offset) / Double(max(data.count, 1)) * 99))
+                                          Int(Double(offset) / Double(max(totalBytes, 1)) * 99))
                     } else {
                         hproseError("ERROR: Chunk \(chunkCount) upload failed - invalid response type: \(type(of: response))")
                         throw NSError(domain: "VideoProcessor", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Server returned invalid response", comment: "Upload error")])
@@ -7636,9 +7643,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             // Get aspect ratio for videos and images
             var aspectRatio: Float?
             if mediaType == .video {
-                aspectRatio = try await MediaProcessor.getVideoAspectRatio(from: data)
-            } else if mediaType == .image {
-                aspectRatio = try await MediaProcessor.getImageAspectRatio(from: data)
+                aspectRatio = try await MediaProcessor.getVideoAspectRatio(at: tempURL)
+            } else if mediaType == .image, let imageData {
+                aspectRatio = try await MediaProcessor.getImageAspectRatio(from: imageData)
             }
             
             return MimeiFileType(
@@ -7652,41 +7659,12 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             )
         }
         
-        /// Get video aspect ratio from data
-        private static func getVideoAspectRatio(from data: Data) async throws -> Float? {
+        /// The display aspect ratio of the video file at `url`.
+        private static func getVideoAspectRatio(at url: URL) async throws -> Float? {
             do {
-                // Create a temporary file with a proper extension to help AVFoundation identify the format
-                let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
-                try data.write(to: tempURL)
-                
-                // Ensure the file exists and is readable
-                guard FileManager.default.fileExists(atPath: tempURL.path) else {
-                    hproseWarning("Warning: Temporary video file was not created successfully")
-                    return nil
-                }
-                
-                // Get file size to ensure it's not empty
-                let fileAttributes = try FileManager.default.attributesOfItem(atPath: tempURL.path)
-                let fileSize = fileAttributes[.size] as? UInt64 ?? 0
-                
-                if fileSize == 0 {
-                    hproseWarning("Warning: Temporary video file is empty")
-                    try? FileManager.default.removeItem(at: tempURL)
-                    return nil
-                }
-                
-                // Try to get aspect ratio with proper error handling
-                let aspectRatio = try await HLSVideoProcessor.shared.getVideoAspectRatio(filePath: tempURL.path)
-                
-                // Clean up the temporary file after successful processing
-                try? FileManager.default.removeItem(at: tempURL)
-                
-                return aspectRatio
+                return try await HLSVideoProcessor.shared.getVideoAspectRatio(filePath: url.path)
             } catch {
                 hproseWarning("Warning: Could not determine video aspect ratio: \(error)")
-                // Clean up any temporary files that might have been created
-                let tempURL = FileManager.default.temporaryDirectory.appendingPathComponent("\(UUID().uuidString).mp4")
-                try? FileManager.default.removeItem(at: tempURL)
                 return nil
             }
         }
@@ -7696,16 +7674,17 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         /// A bounded JPEG from the original local video, before any HLS job can
         /// replace its MID. Decode/encode and temporary-file I/O stay off main.
         static func makeVideoPoster(from data: Data, fileName: String?) async throws -> Data {
+            let url = try await Task.detached(priority: .utility) {
+                try writeTemporaryVideo(data, fileName: fileName)
+            }.value
+            defer { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+            return try await makeVideoPoster(at: url)
+        }
+
+        /// A bounded JPEG of the first frame of the video file at `url`.
+        static func makeVideoPoster(at url: URL) async throws -> Data {
             let task = Task.detached(priority: .utility) { () async throws -> Data in
                 try Task.checkCancellation()
-                let ext = ((fileName ?? "video.mp4") as NSString).pathExtension
-                let url = FileManager.default.temporaryDirectory
-                    .appendingPathComponent(UUID().uuidString)
-                    .appendingPathExtension(ext.isEmpty ? "mp4" : ext)
-                defer { try? FileManager.default.removeItem(at: url) }
-                try data.write(to: url)
-                try Task.checkCancellation()
-
                 let generator = AVAssetImageGenerator(asset: AVURLAsset(url: url))
                 generator.appliesPreferredTrackTransform = true
                 generator.maximumSize = CGSize(width: 1200, height: 1200)
@@ -7746,11 +7725,15 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             guard let previewData = makeImagePreview(from: imageData) else { return media }
             do {
                 let base = ((fileName ?? "image") as NSString).deletingPathExtension
+                let previewURL = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+                try previewData.write(to: previewURL)
+                defer { try? FileManager.default.removeItem(at: previewURL) }
                 let preview = try await performUpload(
-                    data: previewData,
+                    fileURL: previewURL,
                     fileName: "\(base)_preview.jpg",
                     referenceId: referenceId,
                     mediaType: .image,
+                    imageData: previewData,
                     uploadClient: uploadClient,
                     appId: appId
                 )
