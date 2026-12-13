@@ -780,9 +780,9 @@ struct TweetListView: View {
                 }
                 .background(XTheme.backgroundColor)
 
-            // Profile opening and background updates stay silent; pull-to-refresh
-            // already supplies its own user-initiated progress indicator.
-            if isLoading && tweets.isEmpty && !feedIdentifier.hasPrefix("profile_") {
+            // An empty list shows this spinner until its first rows arrive, on profiles
+            // as on the main feed: a profile with no cached tweets otherwise opened blank.
+            if isLoading && tweets.isEmpty {
                 ProgressView()
                     .scaleEffect(2.0)
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
