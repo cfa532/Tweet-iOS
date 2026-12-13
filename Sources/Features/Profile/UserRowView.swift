@@ -70,11 +70,13 @@ actor UserRowLoadGate {
     }
 }
 
+/// A row's user lookup took longer than `UserRowView.loadTimeout`.
+private struct UserRowLoadTimeout: Error {}
+
 @available(iOS 16.0, *)
 struct UserRowView: View {
     let userId: String
     let cancellationToken: UUID
-    let onFollowToggle: ((User) async -> Void)?
     let onShowLogin: (() -> Void)?
     let onTap: ((User) -> Void)?
     let onLoadFailed: ((String) -> Void)?
@@ -89,12 +91,12 @@ struct UserRowView: View {
     @State private var isToggling: Bool = false
     @EnvironmentObject private var hproseInstance: HproseInstance
     private let horizontalRowPadding: CGFloat = 8
+    private static let loadTimeout: Duration = .seconds(15)
     
     // MARK: - Initialization
     init(
         userId: String,
         cancellationToken: UUID,
-        onFollowToggle: ((User) async -> Void)? = nil,
         onShowLogin: (() -> Void)? = nil,
         onTap: ((User) -> Void)? = nil,
         onLoadFailed: ((String) -> Void)? = nil,
@@ -102,7 +104,6 @@ struct UserRowView: View {
     ) {
         self.userId = userId
         self.cancellationToken = cancellationToken
-        self.onFollowToggle = onFollowToggle
         self.onShowLogin = onShowLogin
         self.onTap = onTap
         self.onLoadFailed = onLoadFailed
@@ -171,7 +172,7 @@ struct UserRowView: View {
                                 }
                                 .frame(maxWidth: .infinity, alignment: .leading)
 
-                                if onFollowToggle != nil, userId != hproseInstance.appUser.mid {
+                                if userId != hproseInstance.appUser.mid {
                                     DebounceButton(
                                         cooldownDuration: 0.5,
                                         enableHaptic: false
@@ -273,70 +274,12 @@ struct UserRowView: View {
     }
     
     private func handleToggleFollowing(for user: User, wanted: Bool) async {
-        if let ret = try? await hproseInstance.toggleFollowing(followingId: user.mid, isFollowing: wanted) {
-            // Update the isFollowing state based on the result
-            await MainActor.run {
-                isFollowing = ret
-            }
-            
-            // Update app user's followingList based on the result
-            if ret {
-                // User is now following - add to followingList
-                if hproseInstance.appUser.followingList == nil {
-                    hproseInstance.appUser.followingList = []
-                }
-                if !hproseInstance.appUser.followingList!.contains(user.mid) {
-                    hproseInstance.appUser.followingList!.append(user.mid)
-                }
-            } else {
-                // User is no longer following - remove from followingList
-                hproseInstance.appUser.followingList?.removeAll { $0 == user.mid }
-            }
-            
-            // Update the followed user's fansList and counts on main thread
-            await MainActor.run {
-                if ret {
-                    // User is now following - add app user to followed user's fansList
-                    if user.fansList == nil {
-                        user.fansList = []
-                    }
-                    if !user.fansList!.contains(hproseInstance.appUser.mid) {
-                        user.fansList!.append(hproseInstance.appUser.mid)
-                    }
-                    // Increment the followed user's followers count
-                    user.followersCount = (user.followersCount ?? 0) + 1
-                    
-                    // Fetch and add recent tweets from newly followed user to main feed
-                    Task {
-                        await FollowingsTweetViewModel.shared.addTweetsFromNewlyFollowedUser(user)
-                    }
-                } else {
-                    // User is no longer following - remove app user from followed user's fansList
-                    user.fansList?.removeAll { $0 == hproseInstance.appUser.mid }
-                    // Decrement the followed user's followers count
-                    user.followersCount = max(0, (user.followersCount ?? 0) - 1)
-                    
-                    // Remove unfollowed user's tweets from main feed
-                    FollowingsTweetViewModel.shared.removeTweetsFromUser(user.mid)
-                }
-                
-                // Update app user's following count
-                if ret {
-                    // User is now following - increment app user's following count
-                    hproseInstance.appUser.followingCount = (hproseInstance.appUser.followingCount ?? 0) + 1
-                } else {
-                    // User is no longer following - decrement app user's following count
-                    hproseInstance.appUser.followingCount = max(0, (hproseInstance.appUser.followingCount ?? 0) - 1)
-                }
-                if !ret, !hasRenderableUser {
-                    onLoadFailed?(userId)
-                }
-            }
-        } else {
-            // Revert the isFollowing state on failure
-            await MainActor.run {
-                isFollowing = !wanted
-                reportWriteFailure(followFailureMessage(for: user, following: wanted))
+        let ret = await FollowAction.setFollowing(user, to: wanted)
+        await MainActor.run {
+            isFollowing = ret ?? !wanted
+            // An unresolvable user's row was kept only so it could be unfollowed.
+            if ret == false, !hasRenderableUser {
+                onLoadFailed?(userId)
             }
         }
     }
@@ -384,14 +327,25 @@ struct UserRowView: View {
                     return
                 }
                 
-                let fetchedUser = try await UserRowLoadGate.shared.withPermit {
-                    guard !Task.isCancelled else {
-                        throw CancellationError()
+                // Give up after 15s, as Android and the web do: a deleted user's lookup can
+                // retry for much longer, and the row would spin until it finished. The limit
+                // covers the wait for a load slot too, so the spinner never outlasts it.
+                let fetchedUser = try await withThrowingTaskGroup(of: User?.self) { group in
+                    group.addTask {
+                        try await UserRowLoadGate.shared.withPermit {
+                            guard !Task.isCancelled else {
+                                throw CancellationError()
+                            }
+                            userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
+                            return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
+                        }
                     }
-                    userRowLogger.info("Loading uncached user: \(userId, privacy: .public)")
-                    // Keep spinner showing while fetchUser is in progress (includes retries)
-                    // fetchUser will retry up to 3 times before returning skeleton on failure
-                    return try await hproseInstance.fetchUser(userId, refreshExpiredCacheInBackground: false)
+                    group.addTask {
+                        try await Task.sleep(for: Self.loadTimeout)
+                        throw UserRowLoadTimeout()
+                    }
+                    defer { group.cancelAll() }
+                    return try await group.next()!
                 }
                 
                 // Check if task should be cancelled before processing
@@ -421,6 +375,12 @@ struct UserRowView: View {
                 }
             } catch is CancellationError {
                 userRowLogger.debug("User load cancelled: \(userId, privacy: .private(mask: .hash))")
+            } catch is UserRowLoadTimeout {
+                userRowLogger.warning("User load timed out for \(userId, privacy: .public)")
+                await hideAndBlacklistUser(
+                    taskCancellationToken: taskCancellationToken,
+                    reason: "not resolved within 15s"
+                )
             } catch {
                 userRowLogger.error("User load failed after retries for \(userId, privacy: .public): \(error.localizedDescription, privacy: .public)")
                 await hideAndBlacklistUser(
@@ -440,7 +400,7 @@ struct UserRowView: View {
         await MainActor.run {
             guard !Task.isCancelled && taskCancellationToken == currentCancellationToken else { return }
             self.isLoading = false
-            if onFollowToggle != nil, hproseInstance.appUser.followingList?.contains(userId) == true {
+            if hproseInstance.appUser.followingList?.contains(userId) == true {
                 self.isFollowing = true
                 return
             }

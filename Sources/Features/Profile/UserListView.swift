@@ -16,7 +16,6 @@ struct UserListView: View {
     let userId: String // Profile owner whose baseUrl we watch for refresh
     let userFetcher: @MainActor @Sendable (Int, Int) async throws -> [String]
     let authoritativeUserFetcher: @MainActor @Sendable () async throws -> [String]
-    let onFollowToggle: ((User) async -> Void)?
     let onShowLogin: (() -> Void)?
     let onUserTap: ((User) -> Void)?
     let onPermanentlyBlacklisted: ((String, TimeInterval) -> Void)?
@@ -50,7 +49,6 @@ struct UserListView: View {
         userFetcher: @escaping @MainActor @Sendable (Int, Int) async throws -> [String],
         authoritativeUserFetcher: @escaping @MainActor @Sendable () async throws -> [String],
         navigationPath: Binding<NavigationPath>,
-        onFollowToggle: ((User) async -> Void)? = nil,
         onShowLogin: (() -> Void)? = nil,
         onUserTap: ((User) -> Void)? = nil,
         onPermanentlyBlacklisted: ((String, TimeInterval) -> Void)? = nil
@@ -60,7 +58,6 @@ struct UserListView: View {
         self.userFetcher = userFetcher
         self.authoritativeUserFetcher = authoritativeUserFetcher
         self._navigationPath = navigationPath
-        self.onFollowToggle = onFollowToggle
         self.onShowLogin = onShowLogin
         self.onUserTap = onUserTap
         self.onPermanentlyBlacklisted = onPermanentlyBlacklisted
@@ -88,7 +85,6 @@ struct UserListView: View {
                     UserRowView(
                         userId: rowUserId,
                         cancellationToken: cancellationToken,
-                        onFollowToggle: onFollowToggle,
                         onShowLogin: onShowLogin,
                         onTap: { selectedUser in
                             navigationPath.append(selectedUser)
@@ -304,7 +300,7 @@ struct UserListView: View {
         let (sociallyBlockedUserIds, followedUserIds) = await MainActor.run {
             (
                 Set(hproseInstance.appUser.userBlackList ?? []),
-                Set(onFollowToggle == nil ? [] : hproseInstance.appUser.followingList ?? [])
+                Set(hproseInstance.appUser.followingList ?? [])
             )
         }
         var seenUserIds = existingUserIds

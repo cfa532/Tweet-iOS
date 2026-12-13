@@ -205,16 +205,59 @@ func reportWriteFailure(_ message: String) {
     GlobalErrorAlert.shared.present(message)
 }
 
-/// A failed follow or unfollow, naming the user: name, then username, then id.
+/// The one follow action behind every Follow button (the profile header and user-list rows).
+/// Screens keep only their button state; this sets the follow on the server, then updates the
+/// signed-in user's followingList and following count, the target's fansList and followers
+/// count, and the main feed. A failure is reported in an alert naming the user.
 @MainActor
-func followFailureMessage(for user: User, following: Bool) -> String {
-    let key = following
-        ? "Could not follow %@. Please try again."
-        : "Could not unfollow %@. Please try again."
-    return String(
-        format: NSLocalizedString(key, comment: "Follow action error"),
-        user.name ?? user.username ?? user.mid
-    )
+enum FollowAction {
+    /// Returns the server's follow state, or nil when the write failed.
+    static func setFollowing(_ user: User, to wanted: Bool) async -> Bool? {
+        let hproseInstance = HproseInstance.shared
+        guard let ret = try? await hproseInstance.toggleFollowing(followingId: user.mid, isFollowing: wanted) else {
+            reportWriteFailure(failureMessage(for: user, following: wanted))
+            return nil
+        }
+
+        let appUser = hproseInstance.appUser
+        if ret {
+            if appUser.followingList == nil {
+                appUser.followingList = []
+            }
+            if !appUser.followingList!.contains(user.mid) {
+                appUser.followingList!.append(user.mid)
+            }
+            if user.fansList == nil {
+                user.fansList = []
+            }
+            if !user.fansList!.contains(appUser.mid) {
+                user.fansList!.append(appUser.mid)
+            }
+            user.followersCount = (user.followersCount ?? 0) + 1
+            appUser.followingCount = (appUser.followingCount ?? 0) + 1
+            Task {
+                await FollowingsTweetViewModel.shared.addTweetsFromNewlyFollowedUser(user)
+            }
+        } else {
+            appUser.followingList?.removeAll { $0 == user.mid }
+            user.fansList?.removeAll { $0 == appUser.mid }
+            user.followersCount = max(0, (user.followersCount ?? 0) - 1)
+            appUser.followingCount = max(0, (appUser.followingCount ?? 0) - 1)
+            FollowingsTweetViewModel.shared.removeTweetsFromUser(user.mid)
+        }
+        return ret
+    }
+
+    /// Names the user: name, then username, then id.
+    private static func failureMessage(for user: User, following: Bool) -> String {
+        let key = following
+            ? "Could not follow %@. Please try again."
+            : "Could not unfollow %@. Please try again."
+        return String(
+            format: NSLocalizedString(key, comment: "Follow action error"),
+            user.name ?? user.username ?? user.mid
+        )
+    }
 }
 
 /// App-wide error alert, one at a time, oldest first.

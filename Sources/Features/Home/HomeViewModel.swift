@@ -420,11 +420,6 @@ struct UserListDestinationView: View {
                 return ids
             },
             navigationPath: $navigationPath,
-            onFollowToggle: { user in
-                Task {
-                    await handleToggleFollowing(for: user)
-                }
-            },
             onShowLogin: onShowLogin,
             onPermanentlyBlacklisted: { blacklistedUserId, failureStartedAt in
                 let relationship: UserContentType =
@@ -469,25 +464,6 @@ struct UserListDestinationView: View {
         let displayName = targetUser.name ?? targetUser.username ?? NSLocalizedString("Noone", comment: "No one")
         let titleKey = destination.listType == .FOLLOWER ? "Fans@%@" : "Followings@%@"
         return String(format: NSLocalizedString(titleKey, comment: "User list title"), displayName)
-    }
-    
-    private func handleToggleFollowing(for user: User) async {
-        let wanted = hproseInstance.appUser.followingList?.contains(user.mid) != true
-        if let ret = try? await hproseInstance.toggleFollowing(followingId: user.mid, isFollowing: wanted) {
-            // Update app user's followingList based on the result
-            if ret {
-                // User is now following - add to followingList
-                if hproseInstance.appUser.followingList == nil {
-                    hproseInstance.appUser.followingList = []
-                }
-                if !hproseInstance.appUser.followingList!.contains(user.mid) {
-                    hproseInstance.appUser.followingList!.append(user.mid)
-                }
-            } else {
-                // User is no longer following - remove from followingList
-                hproseInstance.appUser.followingList?.removeAll { $0 == user.mid }
-            }
-        }
     }
 }
 
