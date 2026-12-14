@@ -50,16 +50,6 @@ private actor ActiveDownloadsActor {
 
 }
 
-/// Ensures a pool slot is released at most once, even when both the NWConnection-dead
-/// callback and the IPFS completion callback both try to call releaseSlot.
-private actor SlotReleaseGuard {
-    private var released = false
-    func tryRelease() -> Bool {
-        if released { return false }
-        released = true
-        return true
-    }
-}
 
 public class LocalHTTPServer: @unchecked Sendable {
     public static let shared = LocalHTTPServer()
@@ -173,6 +163,8 @@ public class LocalHTTPServer: @unchecked Sendable {
     private var hlsDataTasks: [String: [UUID: URLSessionTask]] = [:]
     /// Bytes received by finished upstream HLS downloads, per media; guarded by hlsDataTasksLock.
     private var hlsFinishedTaskBytes: [String: Int64] = [:]
+    /// The one upstream download per segment, by cache path; guarded by hlsDataTasksLock.
+    private var hlsSegmentStreams: [String: HLSSegmentStream] = [:]
     private let hlsDataTasksLock = NSLock()
 
     private let progressiveStreamChunkSize = 256 * 1024  // 256KB chunks
@@ -685,9 +677,8 @@ public class LocalHTTPServer: @unchecked Sendable {
     }
 
     /// Bytes received from upstream so far for this media's HLS playlists and segments,
-    /// finished downloads included, so the count never decreases. The proxy hands AVPlayer
-    /// a segment only once it is complete, so while one downloads, this is the only sign
-    /// of progress: AVPlayer's buffered time stays flat until the whole segment is in.
+    /// finished downloads included, so the count never decreases. Bytes can arrive while
+    /// AVPlayer's buffered time stays flat, until enough of a segment is in to decode.
     func hlsUpstreamBytesReceived(for mediaID: String) -> Int64 {
         hlsDataTasksLock.lock()
         defer { hlsDataTasksLock.unlock() }
@@ -732,60 +723,31 @@ public class LocalHTTPServer: @unchecked Sendable {
         relativeHLSPath(from: url, mediaID: mediaID) ?? url.lastPathComponent
     }
 
-    private func duplicateSegmentWaitAttempts(for priority: NodeDownloadPriority) -> Int {
-        switch priority {
-        case .primary:
-            return 1200 // 5 minutes.
-        case .visible:
-            return 240 // 60 seconds: visible video should not fail from normal IPFS slowness.
-        case .preload:
-            return 40 // 10 seconds: keep preload cheap.
-        }
-    }
-
-    private func activeHLSSegmentDownloadCount(for mediaID: String, relativePath: String) -> Int {
+    private func activeSegmentStream(cachePath: String) -> HLSSegmentStream? {
         hlsDataTasksLock.lock()
         defer { hlsDataTasksLock.unlock() }
-        return hlsDataTasks[mediaID]?.values.filter { task in
-            relativeHLSSegmentPath(for: task, mediaID: mediaID) == relativePath
-        }.count ?? 0
+        return hlsSegmentStreams[cachePath]
     }
 
-    private func waitForActiveHLSSegmentToCache(
-        mediaID: String,
-        relativePath: String,
-        cachePath: String,
-        connection: NWConnection,
-        method: String,
-        waitAttempts: Int,
-        reason: String
-    ) async -> (served: Bool, stillActive: Bool) {
-        for _ in 0..<waitAttempts {
-            try? await Task.sleep(nanoseconds: 250_000_000)
-            switch connection.state { case .cancelled, .failed: return (true, true); default: break }
-
-            if isUsableCachedFile(atPath: cachePath) {
-                print("🎞️ [HLS SEGMENT] \(shortMID(mediaID)) served cached \(relativePath) after waiting for \(reason)")
-                autoreleasepool {
-                    serveFile(path: cachePath, connection: connection, method: method)
-                }
-                return (true, false)
-            }
-
-            if !hasActiveHLSSegmentDownload(for: mediaID, relativePath: relativePath) {
-                return (false, false)
-            }
-        }
-
-        return (false, hasActiveHLSSegmentDownload(for: mediaID, relativePath: relativePath))
-    }
-
-    private func hasActiveHLSSegmentDownload(for mediaID: String, relativePath: String) -> Bool {
+    /// Returns the segment's active stream, or registers `make()` as it. Atomic, so two
+    /// requests for one segment can never start two upstream downloads.
+    private func segmentStream(cachePath: String, make: () -> HLSSegmentStream) -> (stream: HLSSegmentStream, created: Bool) {
         hlsDataTasksLock.lock()
         defer { hlsDataTasksLock.unlock() }
-        return hlsDataTasks[mediaID]?.values.contains { task in
-            relativeHLSSegmentPath(for: task, mediaID: mediaID) == relativePath
-        } ?? false
+        if let existing = hlsSegmentStreams[cachePath] {
+            return (existing, false)
+        }
+        let stream = make()
+        hlsSegmentStreams[cachePath] = stream
+        return (stream, true)
+    }
+
+    fileprivate func removeSegmentStream(cachePath: String, _ stream: HLSSegmentStream) {
+        hlsDataTasksLock.lock()
+        if hlsSegmentStreams[cachePath] === stream {
+            hlsSegmentStreams.removeValue(forKey: cachePath)
+        }
+        hlsDataTasksLock.unlock()
     }
 
     private func hasActiveHLSDownload(for mediaID: String, relativePath: String) -> Bool {
@@ -1550,38 +1512,19 @@ public class LocalHTTPServer: @unchecked Sendable {
             return
         }
 
-        var requestPriority = downloadPriority(for: mediaID)
-
-        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) > 0 {
-            // AVPlayer can legitimately open duplicate requests for the same segment.
-            // Every priority, primary included, waits for the one upstream fetch: a second
-            // copy splits a slow node's bandwidth so that neither finishes. A dead first
-            // fetch fails on its 90s no-data timeout, and the waiter then fetches itself.
-            let waitResult = await waitForActiveHLSSegmentToCache(
-                mediaID: mediaID,
-                relativePath: logPath,
-                cachePath: cachePath,
-                connection: connection,
-                method: method,
-                waitAttempts: duplicateSegmentWaitAttempts(for: requestPriority),
-                reason: "duplicate fetch"
-            )
-            if waitResult.served {
-                return
-            }
-
-            if waitResult.stillActive {
-                print("🎞️ [HLS SEGMENT] \(shortMID(mediaID)) closed duplicate \(logPath) after waiting for active fetch")
-                connection.cancel()
-                return
-            }
+        // A segment already downloading is joined, not fetched again: this request gets
+        // the bytes received so far and the rest as they arrive. A second copy would split
+        // a slow node's bandwidth so that neither finishes.
+        if let stream = activeSegmentStream(cachePath: cachePath) {
+            stream.attach(connection: connection, method: method)
+            return
         }
 
         // Acquire a slot in the per-node connection pool before starting the IPFS download.
         // Primary bypasses the preload cap, but still honors its own segment cap.
         let nodeHost = NodePoolRegistry.nodeHost(from: fullRealURL)
         let pool = NodePoolRegistry.shared.pool(for: nodeHost)
-        requestPriority = downloadPriority(for: mediaID)
+        var requestPriority = downloadPriority(for: mediaID)
         var lease = await pool.acquireSlot(mediaID: mediaID, priority: requestPriority, primarySlotCap: 3)
         // Poll when the cap is full. Primary bypasses the preload cap, but still honors
         // its own HLS segment cap so startup cannot launch parallel segment downloads.
@@ -1623,51 +1566,27 @@ public class LocalHTTPServer: @unchecked Sendable {
             return
         }
 
-        requestPriority = downloadPriority(for: mediaID)
-        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) > 0 {
-            let waitResult = await waitForActiveHLSSegmentToCache(
-                mediaID: mediaID,
-                relativePath: logPath,
-                cachePath: cachePath,
-                connection: connection,
-                method: method,
-                waitAttempts: duplicateSegmentWaitAttempts(for: requestPriority),
-                reason: "segment slot wait"
-            )
-            if waitResult.served {
-                await pool.releaseSlot(lease)
-                return
-            }
-            if waitResult.stillActive {
-                await pool.releaseSlot(lease)
-                print("🎞️ [HLS SEGMENT] \(shortMID(mediaID)) closed duplicate \(logPath) after segment slot wait")
-                connection.cancel()
-                return
-            }
+        guard canBypassInitialization(url: fullRealURL) else {
+            await pool.releaseSlot(lease)
+            print("⚠️ [LocalHTTPServer] App not initialized, refusing network fetch for \(fullRealURL.path)")
+            sendResponse(connection: connection, statusCode: 503, headers: [:], body: nil)
+            return
         }
 
-        // SlotReleaseGuard prevents a double-release: both onConnectionDead (NWConnection closes
-        // during bitrate switch) and the IPFS completion callback call releaseSlot. Without
-        // the guard, if a new segment for the same mediaID acquired a slot between the two
-        // fires, the second release would decrement the wrong slot count.
-        let slotGuard = SlotReleaseGuard()
-
+        let (stream, created) = segmentStream(cachePath: cachePath) {
+            HLSSegmentStream(server: self, url: fullRealURL, cachePath: cachePath, mediaID: mediaID, logPath: logPath)
+        }
+        guard created else {
+            // Started while this request waited for its slot.
+            await pool.releaseSlot(lease)
+            stream.attach(connection: connection, method: method)
+            return
+        }
         print("🎞️ [HLS SEGMENT] \(shortMID(mediaID)) fetching \(logPath) from upstream")
-        let releaseSegmentSlot: @Sendable () -> Void = {
-            Task {
-                if await slotGuard.tryRelease() {
-                    await pool.releaseSlot(lease)
-                }
-            }
+        stream.start {
+            Task { await pool.releaseSlot(lease) }
         }
-        fetchAndServe(
-            url: fullRealURL,
-            cachePath: cachePath,
-            connection: connection,
-            method: method,
-            onConnectionDead: releaseSegmentSlot,
-            completion: releaseSegmentSlot
-        )
+        stream.attach(connection: connection, method: method)
     }
     
     // MARK: - Progressive Video Cache Helpers
@@ -1743,7 +1662,7 @@ public class LocalHTTPServer: @unchecked Sendable {
         return mediaDir.appendingPathComponent(filename).path
     }
     
-    private func fetchAndServe(url: URL, cachePath: String, connection: NWConnection, method: String, onConnectionDead: (@Sendable () -> Void)? = nil, completion: (@Sendable () -> Void)? = nil) {
+    private func fetchAndServe(url: URL, cachePath: String, connection: NWConnection, method: String, completion: (@Sendable () -> Void)? = nil) {
         // CRITICAL: Block NEW network requests until app initialized
         guard canBypassInitialization(url: url) else {
             print("⚠️ [LocalHTTPServer] App not initialized, refusing network fetch for \(url.path)")
@@ -1755,218 +1674,8 @@ public class LocalHTTPServer: @unchecked Sendable {
         // Extract mediaID from cachePath for BlackList tracking
         let pathComponents = cachePath.components(separatedBy: "/")
         let mediaID = pathComponents.first(where: { $0.starts(with: "Qm") }) ?? ""
-        let isSegment = cachePath.hasSuffix(".ts")
-
-        let maxAttempts = isSegment ? 3 : 1  // Retry segment downloads (like ExoPlayer)
-        if isSegment {
-            fetchSegmentWithRetry(
-                url: url,
-                cachePath: cachePath,
-                connection: connection,
-                method: method,
-                mediaID: mediaID,
-                attempt: 1,
-                maxAttempts: maxAttempts,
-                onConnectionDead: onConnectionDead,
-                completion: completion
-            )
-            return
-        }
-        fetchWithRetry(url: url, cachePath: cachePath, connection: connection, method: method, mediaID: mediaID, attempt: 1, maxAttempts: maxAttempts, completion: completion)
-    }
-
-    private func fetchSegmentWithRetry(
-        url: URL,
-        cachePath: String,
-        connection: NWConnection,
-        method: String,
-        mediaID: String,
-        attempt: Int,
-        maxAttempts: Int,
-        onConnectionDead: (@Sendable () -> Void)?,
-        completion: (@Sendable () -> Void)?
-    ) {
-        let taskKey = UUID()
-        let logPath = hlsLogPath(for: url, mediaID: mediaID)
-        // A data task, not a download task: a cancelled or timed-out download task
-        // leaves its partial file in tmp for a resume that never comes.
-        let task = connectionPool.dataTask(with: url) { [weak self] data, response, error in
-            guard let self = self else {
-                completion?()
-                return
-            }
-            self.untrackHLSDataTask(mediaID: mediaID, taskKey: taskKey)
-
-            if let error = error {
-                let nsError = error as NSError
-                let isRetryable = nsError.code == NSURLErrorTimedOut ||
-                                  nsError.code == NSURLErrorNetworkConnectionLost ||
-                                  nsError.code == NSURLErrorNotConnectedToInternet
-
-                if nsError.code == NSURLErrorCancelled {
-                    completion?()
-                    return
-                }
-
-                if nsError.code != NSURLErrorCancelled, attempt < maxAttempts, isRetryable {
-                    let delay = Double(attempt)
-                    if LocalHTTPServer.verboseLogsEnabled {
-                        print("🔄 [LocalHTTPServer] Segment retry \(attempt)/\(maxAttempts - 1) for \(logPath) after \(delay)s")
-                    }
-                    self.refreshConnectionPoolForRetry(mediaID: mediaID, reason: "\(nsError.domain) \(nsError.code)")
-                    DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-                        self.fetchSegmentWithRetry(
-                            url: url,
-                            cachePath: cachePath,
-                            connection: connection,
-                            method: method,
-                            mediaID: mediaID,
-                            attempt: attempt + 1,
-                            maxAttempts: maxAttempts,
-                            onConnectionDead: onConnectionDead,
-                            completion: completion
-                        )
-                    }
-                    return
-                }
-
-                if !mediaID.isEmpty, nsError.code != NSURLErrorCancelled {
-                    BlackList.shared.recordFailure(mediaID)
-                }
-                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) network error \(nsError.domain) \(nsError.code)")
-                self.sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil, completion: completion)
-                return
-            }
-
-            guard let httpResponse = response as? HTTPURLResponse else {
-                if !mediaID.isEmpty {
-                    BlackList.shared.recordFailure(mediaID)
-                }
-                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) missing HTTP response")
-                self.sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil, completion: completion)
-                return
-            }
-
-            if httpResponse.statusCode >= 500, attempt < maxAttempts {
-                let delay = Double(attempt)
-                if LocalHTTPServer.verboseLogsEnabled {
-                    print("🔄 [LocalHTTPServer] Segment retry \(attempt)/\(maxAttempts - 1) for \(logPath) (HTTP \(httpResponse.statusCode))")
-                }
-                self.refreshConnectionPoolForRetry(mediaID: mediaID, reason: "HTTP \(httpResponse.statusCode)")
-                DispatchQueue.global().asyncAfter(deadline: .now() + delay) {
-                    self.fetchSegmentWithRetry(
-                        url: url,
-                        cachePath: cachePath,
-                        connection: connection,
-                        method: method,
-                        mediaID: mediaID,
-                        attempt: attempt + 1,
-                        maxAttempts: maxAttempts,
-                        onConnectionDead: onConnectionDead,
-                        completion: completion
-                    )
-                }
-                return
-            }
-
-            guard (200...299).contains(httpResponse.statusCode) else {
-                if !mediaID.isEmpty {
-                    BlackList.shared.recordFailure(mediaID)
-                }
-                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) upstream HTTP \(httpResponse.statusCode)")
-                self.sendResponse(connection: connection, statusCode: httpResponse.statusCode, headers: [:], body: nil, completion: completion)
-                return
-            }
-
-            guard let data = data else {
-                if !mediaID.isEmpty {
-                    BlackList.shared.recordFailure(mediaID)
-                }
-                print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) missing body")
-                self.sendResponse(connection: connection, statusCode: 404, headers: [:], body: nil, completion: completion)
-                return
-            }
-
-            let cacheURL = URL(fileURLWithPath: cachePath)
-            guard FileManager.default.fileExists(atPath: cacheURL.deletingLastPathComponent().path) else {
-                completion?()
-                return
-            }
-
-            if self.isUsableCachedFile(atPath: cachePath) {
-                let attributes = try? FileManager.default.attributesOfItem(atPath: cachePath)
-                let fileSize = (attributes?[.size] as? NSNumber)?.int64Value ?? 0
-                let headers: [String: String] = [
-                    "Content-Type": self.getMimeType(for: cachePath),
-                    "Content-Length": "\(fileSize)",
-                    "Accept-Ranges": "bytes"
-                ]
-                print("🎞️ [HLS SEGMENT] \(self.shortMID(mediaID)) served cached \(logPath) after a concurrent fetch")
-                self.streamFileResponse(
-                    connection: connection,
-                    statusCode: 200,
-                    headers: headers,
-                    fileURL: cacheURL,
-                    fileSize: fileSize,
-                    method: method,
-                    onConnectionDead: onConnectionDead,
-                    completion: completion
-                )
-                return
-            }
-
-            do {
-                self.removeCachedFileCompleteMarker(atPath: cachePath)
-                try? FileManager.default.removeItem(at: cacheURL)
-                try data.write(to: cacheURL, options: .atomic)
-
-                let attributes = try FileManager.default.attributesOfItem(atPath: cachePath)
-                let fileSize = (attributes[.size] as? NSNumber)?.int64Value ?? 0
-                guard fileSize > 0 else {
-                    try? FileManager.default.removeItem(at: cacheURL)
-                    self.removeCachedFileCompleteMarker(atPath: cachePath)
-                    if !mediaID.isEmpty {
-                        BlackList.shared.recordFailure(mediaID)
-                    }
-                    print("❌ [HLS SEGMENT] \(self.shortMID(mediaID)) \(logPath) upstream returned empty file")
-                    self.sendResponse(connection: connection, statusCode: 404, headers: [:], body: nil, completion: completion)
-                    return
-                }
-
-                try? FileManager.default.removeItem(atPath: "\(cachePath).part")
-                self.markCachedFileCompleteIfNeeded(atPath: cachePath)
-
-                if !mediaID.isEmpty {
-                    BlackList.shared.recordSuccess(mediaID)
-                }
-
-                let headers: [String: String] = [
-                    "Content-Type": self.getMimeType(for: cachePath),
-                    "Content-Length": "\(fileSize)",
-                    "Accept-Ranges": "bytes"
-                ]
-
-                print("✅ [HLS SEGMENT] \(self.shortMID(mediaID)) served \(logPath) from upstream (\(fileSize) bytes)")
-                self.streamFileResponse(
-                    connection: connection,
-                    statusCode: 200,
-                    headers: headers,
-                    fileURL: cacheURL,
-                    fileSize: fileSize,
-                    method: method,
-                    onConnectionDead: onConnectionDead,
-                    completion: completion
-                )
-            } catch {
-                if !mediaID.isEmpty {
-                    BlackList.shared.recordFailure(mediaID)
-                }
-                print("⚠️ [HLS SEGMENT] \(self.shortMID(mediaID)) failed to cache \(logPath): \(error.localizedDescription)")
-                self.sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil, completion: completion)
-            }
-        }
-        trackHLSDataTask(task, mediaID: mediaID, taskKey: taskKey)
-        task.resume()
+        // Segments go through HLSSegmentStream; this fetches playlists, without retry.
+        fetchWithRetry(url: url, cachePath: cachePath, connection: connection, method: method, mediaID: mediaID, attempt: 1, maxAttempts: 1, completion: completion)
     }
 
     private func fetchWithRetry(url: URL, cachePath: String, connection: NWConnection, method: String, mediaID: String, attempt: Int, maxAttempts: Int, completion: (@Sendable () -> Void)?) {
@@ -2244,22 +1953,18 @@ public class LocalHTTPServer: @unchecked Sendable {
         headers: [String: String],
         fileURL: URL,
         fileSize: Int64,
-        method: String,
-        onConnectionDead: (@Sendable () -> Void)? = nil,
-        completion: (@Sendable () -> Void)? = nil
+        method: String
     ) {
         switch connection.state {
         case .cancelled, .failed:
             connection.cancel()
-            onConnectionDead?()
-            completion?()
             return
         default:
             break
         }
 
         if method == "HEAD" {
-            sendResponse(connection: connection, statusCode: statusCode, headers: headers, body: nil, completion: completion)
+            sendResponse(connection: connection, statusCode: statusCode, headers: headers, body: nil)
             return
         }
 
@@ -2275,8 +1980,6 @@ public class LocalHTTPServer: @unchecked Sendable {
                     }
                     try? fileHandle.close()
                     connection.cancel()
-                    onConnectionDead?()
-                    completion?()
                     return
                 }
 
@@ -2287,12 +1990,11 @@ public class LocalHTTPServer: @unchecked Sendable {
                 ) {
                     // Connection: close. cancel() closes gracefully after the queued data.
                     connection.cancel()
-                    completion?()
                 }
             })
         } catch {
             print("ERROR: [LocalHTTPServer] Failed to stream file: \(error.localizedDescription)")
-            sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil, completion: completion)
+            sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil)
         }
     }
     
@@ -2498,6 +2200,401 @@ public class LocalHTTPServer: @unchecked Sendable {
         } catch {
             print("⚠️ [PROGRESSIVE CACHE] Failed to validate cache file: \(error.localizedDescription)")
             return false
+        }
+    }
+}
+
+// MARK: - HLS segment streaming
+
+extension LocalHTTPServer {
+    /// One upstream download of an HLS segment. Every AVPlayer request for the segment is
+    /// sent the bytes as they arrive, and the same bytes are written to the disk cache
+    /// (`<segment>.part`, renamed to the segment when complete).
+    ///
+    /// The proxy used to send a segment only once all of it was on disk. On a slow node,
+    /// AVPlayer then saw no data for minutes followed by all of it at once: it timed out
+    /// (-12889), skipped segments, and judged the link fast enough for 720p. Passing bytes
+    /// through lets AVPlayer see the real speed and make those decisions itself.
+    ///
+    /// A request that arrives while the segment downloads joins it and is sent from the
+    /// first byte. A client that disconnects does not stop the download, so the segment
+    /// still reaches the cache for the next request.
+    fileprivate final class HLSSegmentStream: NSObject, URLSessionDataDelegate, @unchecked Sendable {
+        /// One AVPlayer request being served; its fields are guarded by the stream's lock.
+        private final class Client: @unchecked Sendable {
+            let connection: NWConnection
+            let isHead: Bool
+            let reader: FileHandle
+            var sentBytes: Int64 = 0
+            var headerSent = false
+            var sending = false
+            var finished = false
+
+            init(connection: NWConnection, isHead: Bool, reader: FileHandle) {
+                self.connection = connection
+                self.isHead = isHead
+                self.reader = reader
+            }
+        }
+
+        private enum Outcome { case downloading, cached, failed }
+
+        private let server: LocalHTTPServer
+        private let url: URL
+        private let cachePath: String
+        private let partPath: String
+        private let mediaID: String
+        private let logPath: String
+        /// Retries on timeout, lost connection or HTTP 5xx, resuming with a Range request.
+        private let maxAttempts = 3
+
+        private let lock = NSLock()
+        private var writer: FileHandle?
+        private var receivedBytes: Int64 = 0
+        /// Content-Length for AVPlayer: nil until upstream responds, -1 if upstream sends none.
+        private var totalBytes: Int64?
+        private var outcome = Outcome.downloading
+        private var clients: [Client] = []
+        private var attempt = 0
+        private var taskKey = UUID()
+        private var rejectedStatus: Int?
+        private var writeError: Error?
+        private var onFinished: (@Sendable () -> Void)?
+
+        init(server: LocalHTTPServer, url: URL, cachePath: String, mediaID: String, logPath: String) {
+            self.server = server
+            self.url = url
+            self.cachePath = cachePath
+            self.partPath = "\(cachePath).part"
+            self.mediaID = mediaID
+            self.logPath = logPath
+            // Made here, before the stream is registered, so a request that joins it can
+            // never open a leftover file from an earlier run.
+            let fileManager = FileManager.default
+            try? fileManager.removeItem(atPath: partPath)
+            fileManager.createFile(atPath: partPath, contents: nil)
+            self.writer = FileHandle(forWritingAtPath: partPath)
+        }
+
+        /// Starts the upstream download. `onFinished` runs once, when it has succeeded or failed.
+        func start(onFinished: @escaping @Sendable () -> Void) {
+            lock.lock()
+            self.onFinished = onFinished
+            let canWrite = writer != nil
+            lock.unlock()
+            guard canWrite else {
+                fail(status: 500, recordFailure: false, message: "cannot open the cache file")
+                return
+            }
+            startAttempt()
+        }
+
+        func attach(connection: NWConnection, method: String) {
+            lock.lock()
+            switch outcome {
+            case .downloading:
+                guard let reader = FileHandle(forReadingAtPath: partPath) else {
+                    lock.unlock()
+                    server.sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil)
+                    return
+                }
+                let client = Client(connection: connection, isHead: method == "HEAD", reader: reader)
+                clients.append(client)
+                let received = receivedBytes
+                let joined = clients.count > 1
+                lock.unlock()
+                if joined {
+                    print("🎞️ [HLS SEGMENT] \(server.shortMID(mediaID)) joined the download of \(logPath) at \(received / 1024) KB")
+                }
+                pump(client)
+            case .cached:
+                lock.unlock()
+                server.serveFile(path: cachePath, connection: connection, method: method)
+            case .failed:
+                lock.unlock()
+                server.sendResponse(connection: connection, statusCode: 500, headers: [:], body: nil)
+            }
+        }
+
+        private func startAttempt() {
+            lock.lock()
+            attempt += 1
+            let resumeFrom = receivedBytes
+            let key = UUID()
+            taskKey = key
+            rejectedStatus = nil
+            lock.unlock()
+
+            var request = URLRequest(url: url)
+            let session = server.connectionPool
+            request.timeoutInterval = session.configuration.timeoutIntervalForRequest
+            if resumeFrom > 0 {
+                request.setValue("bytes=\(resumeFrom)-", forHTTPHeaderField: "Range")
+            }
+            let task = session.dataTask(with: request)
+            task.delegate = self
+            server.trackHLSDataTask(task, mediaID: mediaID, taskKey: key)
+            task.resume()
+        }
+
+        func urlSession(
+            _ session: URLSession,
+            dataTask: URLSessionDataTask,
+            didReceive response: URLResponse,
+            completionHandler: @escaping @Sendable (URLSession.ResponseDisposition) -> Void
+        ) {
+            let status = (response as? HTTPURLResponse)?.statusCode ?? 0
+            lock.lock()
+            // A resumed attempt must continue where the cache file ends.
+            let accepted = receivedBytes > 0 ? status == 206 : (200...299).contains(status)
+            guard accepted else {
+                rejectedStatus = status
+                lock.unlock()
+                completionHandler(.cancel)
+                return
+            }
+            if totalBytes == nil {
+                totalBytes = response.expectedContentLength >= 0 ? response.expectedContentLength : -1
+            }
+            let waiting = clients
+            lock.unlock()
+            completionHandler(.allow)
+            waiting.forEach(pump)
+        }
+
+        func urlSession(_ session: URLSession, dataTask: URLSessionDataTask, didReceive data: Data) {
+            lock.lock()
+            do {
+                try writer?.write(contentsOf: data)
+                receivedBytes += Int64(data.count)
+            } catch {
+                writeError = error
+            }
+            let failedWrite = writeError != nil
+            let waiting = clients
+            lock.unlock()
+            if failedWrite {
+                dataTask.cancel()
+                return
+            }
+            waiting.forEach(pump)
+        }
+
+        func urlSession(_ session: URLSession, task: URLSessionTask, didCompleteWithError error: Error?) {
+            lock.lock()
+            let key = taskKey
+            let status = rejectedStatus
+            let failedWrite = writeError
+            let currentAttempt = attempt
+            let received = receivedBytes
+            lock.unlock()
+            server.untrackHLSDataTask(mediaID: mediaID, taskKey: key)
+
+            if let failedWrite {
+                fail(status: 500, recordFailure: true, message: "failed to cache: \(failedWrite.localizedDescription)")
+                return
+            }
+            if let status {
+                if status >= 500, currentAttempt < maxAttempts {
+                    retry(after: currentAttempt, reason: "HTTP \(status)")
+                } else {
+                    fail(status: status >= 400 ? status : 500, recordFailure: true, message: "upstream HTTP \(status)")
+                }
+                return
+            }
+            if let error {
+                let nsError = error as NSError
+                if nsError.code == NSURLErrorCancelled {
+                    // Cancelled by the priority system: close the requests, no penalty.
+                    fail(status: nil, recordFailure: false, message: "cancelled")
+                    return
+                }
+                let isRetryable = nsError.code == NSURLErrorTimedOut ||
+                                  nsError.code == NSURLErrorNetworkConnectionLost ||
+                                  nsError.code == NSURLErrorNotConnectedToInternet
+                if isRetryable, currentAttempt < maxAttempts {
+                    retry(after: currentAttempt, reason: "\(nsError.domain) \(nsError.code)")
+                } else {
+                    fail(status: 500, recordFailure: true, message: "network error \(nsError.domain) \(nsError.code)")
+                }
+                return
+            }
+            guard received > 0 else {
+                fail(status: 404, recordFailure: true, message: "upstream returned empty file")
+                return
+            }
+            finishCached(bytes: received)
+        }
+
+        private func retry(after currentAttempt: Int, reason: String) {
+            if LocalHTTPServer.verboseLogsEnabled {
+                print("🔄 [LocalHTTPServer] Segment retry \(currentAttempt)/\(maxAttempts - 1) for \(logPath) (\(reason))")
+            }
+            server.refreshConnectionPoolForRetry(mediaID: mediaID, reason: reason)
+            DispatchQueue.global().asyncAfter(deadline: .now() + Double(currentAttempt)) {
+                self.startAttempt()
+            }
+        }
+
+        private func finishCached(bytes: Int64) {
+            lock.lock()
+            try? writer?.close()
+            writer = nil
+            let fileManager = FileManager.default
+            server.removeCachedFileCompleteMarker(atPath: cachePath)
+            try? fileManager.removeItem(atPath: cachePath)
+            do {
+                // Clients keep reading through their open handles across the rename.
+                try fileManager.moveItem(atPath: partPath, toPath: cachePath)
+            } catch {
+                lock.unlock()
+                fail(status: 500, recordFailure: false, message: "failed to cache: \(error.localizedDescription)")
+                return
+            }
+            server.markCachedFileCompleteIfNeeded(atPath: cachePath)
+            outcome = .cached
+            let waiting = clients
+            let finished = onFinished
+            onFinished = nil
+            lock.unlock()
+
+            BlackList.shared.recordSuccess(mediaID)
+            print("✅ [HLS SEGMENT] \(server.shortMID(mediaID)) streamed \(logPath) from upstream (\(bytes) bytes)")
+            server.removeSegmentStream(cachePath: cachePath, self)
+            finished?()
+            waiting.forEach(pump)
+        }
+
+        /// Ends the stream without a cached segment. A request that has not been sent a
+        /// header gets `status`; one already receiving the body is closed short, which
+        /// AVPlayer sees as a failed segment load, as it would from a real server.
+        private func fail(status: Int?, recordFailure: Bool, message: String) {
+            lock.lock()
+            guard outcome == .downloading else {
+                lock.unlock()
+                return
+            }
+            outcome = .failed
+            try? writer?.close()
+            writer = nil
+            let waiting = clients
+            clients = []
+            let finished = onFinished
+            onFinished = nil
+            var unanswered: [NWConnection] = []
+            var started: [NWConnection] = []
+            for client in waiting where !client.finished {
+                client.finished = true
+                if client.headerSent {
+                    started.append(client.connection)
+                } else {
+                    unanswered.append(client.connection)
+                }
+            }
+            lock.unlock()
+
+            try? FileManager.default.removeItem(atPath: partPath)
+            if recordFailure, !mediaID.isEmpty {
+                BlackList.shared.recordFailure(mediaID)
+            }
+            print("❌ [HLS SEGMENT] \(server.shortMID(mediaID)) \(logPath) \(message)")
+            server.removeSegmentStream(cachePath: cachePath, self)
+            for connection in unanswered {
+                if let status {
+                    server.sendResponse(connection: connection, statusCode: status, headers: [:], body: nil)
+                } else {
+                    connection.cancel()
+                }
+            }
+            started.forEach { $0.cancel() }
+            finished?()
+        }
+
+        /// Sends a client whatever it has not been sent yet: the header once upstream has
+        /// responded, then the body as it reaches the cache file. One send at a time per
+        /// client; each send's completion pumps again.
+        private func pump(_ client: Client) {
+            lock.lock()
+            guard !client.finished, !client.sending, let total = totalBytes else {
+                lock.unlock()
+                return
+            }
+
+            if !client.headerSent {
+                client.headerSent = true
+                client.sending = true
+                lock.unlock()
+                var headers = [
+                    "Content-Type": server.getMimeType(for: cachePath),
+                    "Accept-Ranges": "bytes"
+                ]
+                if total >= 0 {
+                    headers["Content-Length"] = "\(total)"
+                }
+                if client.isHead {
+                    lock.lock()
+                    client.finished = true
+                    lock.unlock()
+                    server.sendResponse(connection: client.connection, statusCode: 200, headers: headers, body: nil)
+                    return
+                }
+                let header = server.buildHTTPHeaderData(statusCode: 200, headers: headers)
+                client.connection.send(content: header, completion: .contentProcessed { error in
+                    self.sendCompleted(client, bytes: 0, error: error)
+                })
+                return
+            }
+
+            let offset = client.sentBytes
+            let available = receivedBytes - offset
+            guard available > 0 else {
+                let complete = outcome == .cached
+                if complete {
+                    client.finished = true
+                }
+                lock.unlock()
+                if complete {
+                    // Connection: close. cancel() closes gracefully after the queued data.
+                    client.connection.cancel()
+                }
+                return
+            }
+            client.sending = true
+            lock.unlock()
+
+            let chunk: Data?
+            do {
+                try client.reader.seek(toOffset: UInt64(offset))
+                chunk = try client.reader.read(upToCount: Int(min(available, Int64(server.progressiveStreamChunkSize))))
+            } catch {
+                chunk = nil
+            }
+            guard let chunk, !chunk.isEmpty else {
+                print("⚠️ [HLS SEGMENT] \(server.shortMID(mediaID)) cannot read \(logPath) from the cache file")
+                sendCompleted(client, bytes: 0, error: NWError.posix(.EIO))
+                return
+            }
+            client.connection.send(content: chunk, completion: .contentProcessed { error in
+                self.sendCompleted(client, bytes: chunk.count, error: error)
+            })
+        }
+
+        private func sendCompleted(_ client: Client, bytes: Int, error: Error?) {
+            lock.lock()
+            client.sending = false
+            client.sentBytes += Int64(bytes)
+            if error != nil {
+                client.finished = true
+            }
+            lock.unlock()
+            if let error {
+                if !server.isExpectedClientClose(error) {
+                    print("⚠️ [HLS SEGMENT] \(server.shortMID(mediaID)) send of \(logPath) failed: \(error.localizedDescription)")
+                }
+                client.connection.cancel()
+                return
+            }
+            pump(client)
         }
     }
 }
