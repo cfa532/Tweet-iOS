@@ -171,6 +171,8 @@ public class LocalHTTPServer: @unchecked Sendable {
     private let readinessRecovery = LocalHTTPServerReadinessRecovery()
 
     private var hlsDataTasks: [String: [UUID: URLSessionTask]] = [:]
+    /// Bytes received by finished upstream HLS downloads, per media; guarded by hlsDataTasksLock.
+    private var hlsFinishedTaskBytes: [String: Int64] = [:]
     private let hlsDataTasksLock = NSLock()
 
     private let progressiveStreamChunkSize = 256 * 1024  // 256KB chunks
@@ -187,9 +189,6 @@ public class LocalHTTPServer: @unchecked Sendable {
 
     // Connection pool for efficient HTTP requests
     private var _connectionPool: URLSession?
-    /// Longest an upstream download may take. A segment is downloaded in full before the
-    /// proxy sends its first byte, so local clients must wait at least this long.
-    private static let upstreamResourceTimeout: TimeInterval = 300
     private let connectionPoolLock = NSLock()
 
     // Network failure tracking for emergency cleanup
@@ -211,8 +210,10 @@ public class LocalHTTPServer: @unchecked Sendable {
         
         // Connection pool settings for high load scenarios
         config.httpMaximumConnectionsPerHost = 20  // Increased for better concurrent request handling
-        config.timeoutIntervalForRequest = 90     // 90 seconds per request (slow network!)
-        config.timeoutIntervalForResource = Self.upstreamResourceTimeout
+        // 90 seconds with no data fails a request. There is no cap on a download's total
+        // time: a 5–9 MB segment from a slow node can take longer than any fixed limit
+        // while it is still arriving.
+        config.timeoutIntervalForRequest = 90
         
         // Enable HTTP pipelining for better throughput
         config.httpShouldUsePipelining = true
@@ -674,11 +675,24 @@ public class LocalHTTPServer: @unchecked Sendable {
     private func untrackHLSDataTask(mediaID: String, taskKey: UUID) {
         guard !mediaID.isEmpty else { return }
         hlsDataTasksLock.lock()
-        hlsDataTasks[mediaID]?.removeValue(forKey: taskKey)
+        if let task = hlsDataTasks[mediaID]?.removeValue(forKey: taskKey) {
+            hlsFinishedTaskBytes[mediaID, default: 0] += task.countOfBytesReceived
+        }
         if hlsDataTasks[mediaID]?.isEmpty == true {
             hlsDataTasks.removeValue(forKey: mediaID)
         }
         hlsDataTasksLock.unlock()
+    }
+
+    /// Bytes received from upstream so far for this media's HLS playlists and segments,
+    /// finished downloads included, so the count never decreases. The proxy hands AVPlayer
+    /// a segment only once it is complete, so while one downloads, this is the only sign
+    /// of progress: AVPlayer's buffered time stays flat until the whole segment is in.
+    func hlsUpstreamBytesReceived(for mediaID: String) -> Int64 {
+        hlsDataTasksLock.lock()
+        defer { hlsDataTasksLock.unlock() }
+        let active = hlsDataTasks[mediaID]?.values.reduce(Int64(0)) { $0 + $1.countOfBytesReceived } ?? 0
+        return (hlsFinishedTaskBytes[mediaID] ?? 0) + active
     }
 
     /// Returns true if any HLS segment download is currently in-flight for the given mediaID.
@@ -721,20 +735,11 @@ public class LocalHTTPServer: @unchecked Sendable {
     private func duplicateSegmentWaitAttempts(for priority: NodeDownloadPriority) -> Int {
         switch priority {
         case .primary:
-            return 1200 // 5 minutes, matching the URLSession resource timeout.
+            return 1200 // 5 minutes.
         case .visible:
             return 240 // 60 seconds: visible video should not fail from normal IPFS slowness.
         case .preload:
             return 40 // 10 seconds: keep preload cheap.
-        }
-    }
-
-    private func duplicateSegmentUpstreamLimit(for priority: NodeDownloadPriority) -> Int {
-        switch priority {
-        case .primary:
-            return 2
-        case .visible, .preload:
-            return 1
         }
     }
 
@@ -1009,9 +1014,9 @@ public class LocalHTTPServer: @unchecked Sendable {
             guard !Task.isCancelled, buffered < seconds else { break }
             var request = URLRequest(url: segment.url)
             // The proxy sends nothing until the whole segment is downloaded (often 10 MB),
-            // after up to 5s waiting for a preload slot. A shorter timeout gives up while
-            // the download is still running.
-            request.timeoutInterval = Self.upstreamResourceTimeout + 10
+            // after up to 5s waiting for a preload slot, so this local request sits idle for
+            // the whole download. A background preload gives up after 5 minutes of that.
+            request.timeoutInterval = 310
             guard let (_, response) = try? await URLSession.shared.data(for: request),
                   (response as? HTTPURLResponse)?.statusCode == 200 else { break }
             buffered += segment.duration ?? seconds
@@ -1547,10 +1552,11 @@ public class LocalHTTPServer: @unchecked Sendable {
 
         var requestPriority = downloadPriority(for: mediaID)
 
-        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) >= duplicateSegmentUpstreamLimit(for: requestPriority) {
+        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) > 0 {
             // AVPlayer can legitimately open duplicate requests for the same segment.
-            // Primary may race two upstream fetches for the same segment; lower-priority
-            // work coalesces after one so preloads cannot multiply IPFS pressure.
+            // Every priority, primary included, waits for the one upstream fetch: a second
+            // copy splits a slow node's bandwidth so that neither finishes. A dead first
+            // fetch fails on its 90s no-data timeout, and the waiter then fetches itself.
             let waitResult = await waitForActiveHLSSegmentToCache(
                 mediaID: mediaID,
                 relativePath: logPath,
@@ -1606,7 +1612,7 @@ public class LocalHTTPServer: @unchecked Sendable {
             return
         }
 
-        // Another independent primary request may have populated the cache while
+        // Another request may have populated the cache while
         // this request waited for the segment slot. Re-check before going upstream.
         if isUsableCachedFile(atPath: cachePath) {
             await pool.releaseSlot(lease)
@@ -1618,7 +1624,7 @@ public class LocalHTTPServer: @unchecked Sendable {
         }
 
         requestPriority = downloadPriority(for: mediaID)
-        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) >= duplicateSegmentUpstreamLimit(for: requestPriority) {
+        if activeHLSSegmentDownloadCount(for: mediaID, relativePath: logPath) > 0 {
             let waitResult = await waitForActiveHLSSegmentToCache(
                 mediaID: mediaID,
                 relativePath: logPath,
@@ -1895,7 +1901,7 @@ public class LocalHTTPServer: @unchecked Sendable {
                     "Content-Length": "\(fileSize)",
                     "Accept-Ranges": "bytes"
                 ]
-                print("🎞️ [HLS SEGMENT] \(self.shortMID(mediaID)) served cached \(logPath) after independent primary fetch")
+                print("🎞️ [HLS SEGMENT] \(self.shortMID(mediaID)) served cached \(logPath) after a concurrent fetch")
                 self.streamFileResponse(
                     connection: connection,
                     statusCode: 200,

@@ -64,7 +64,6 @@ final class ProgressiveResourceLoader: NSObject, AVAssetResourceLoaderDelegate, 
     private lazy var session: URLSession = {
         let configuration = URLSessionConfiguration.default
         configuration.timeoutIntervalForRequest = 90
-        configuration.timeoutIntervalForResource = 300
         let callbacks = OperationQueue()
         callbacks.maxConcurrentOperationCount = 1
         callbacks.underlyingQueue = Self.queue

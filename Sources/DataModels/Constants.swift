@@ -48,6 +48,9 @@ enum FeedPlaybackTuning {
     static let idleMediaPreloadConcurrency = 2
     /// Seconds of each off-screen video the idle preload caches on disk (no player).
     static let idleVideoPrefetchSeconds: Double = 4
+    /// Fullscreen: once the playing video has this many seconds left, this many seconds
+    /// of the next video are cached on disk (no player).
+    static let fullscreenNextVideoPrefetchSeconds: Double = 10
     static let directionalVideoPreloadRefreshInterval: CFTimeInterval = 0.35
 
     // Scroll visibility

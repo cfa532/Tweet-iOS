@@ -114,6 +114,33 @@ func fullscreenRequiredBufferAhead(for item: AVPlayerItem, player: AVPlayer) -> 
     return item.isPlaybackLikelyToKeepUp ? 2.0 : 8.0
 }
 
+/// True when a fullscreen load failed because the network did (a timeout, a dropped
+/// connection), told apart by NSURLErrorDomain anywhere in the error's underlying chain;
+/// AVPlayer reports a resource-loader URLError that way. An HLS segment that arrived too
+/// slowly (isHLSSegmentTimeout) counts too. The bytes already on disk came from the server
+/// intact, so such a failure keeps them; any other failure may mean the cached file itself
+/// is bad, and deletes it.
+private func isNetworkFailure(_ error: Error?) -> Bool {
+    var current = error as NSError?
+    while let nsError = current {
+        if nsError.domain == NSURLErrorDomain { return true }
+        current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return isHLSSegmentTimeout(error)
+}
+
+/// AVPlayer's -12889: an HLS segment took too long to arrive. The local proxy hands a
+/// segment over only once it is fully downloaded, so a 5–9 MB segment from a slow node
+/// trips this while its download is still healthy.
+private func isHLSSegmentTimeout(_ error: Error?) -> Bool {
+    var current = error as NSError?
+    while let nsError = current {
+        if nsError.domain == "CoreMediaErrorDomain", nsError.code == -12889 { return true }
+        current = nsError.userInfo[NSUnderlyingErrorKey] as? NSError
+    }
+    return false
+}
+
 @discardableResult
 private func applyPrePlayBuffering(
     to player: AVPlayer,
@@ -970,6 +997,10 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
     private var isSeekingToRestoredPosition = false // Track if we're currently seeking to restored position
     private var isUsingBorrowedFeedPlayer = false
     private var prewarmedNextVideoMid: String?
+    /// Caches the first seconds of the next video while the current one ends. Cancelled
+    /// when any video starts loading or fullscreen closes, so it never competes with the
+    /// player that takes over.
+    private var nextVideoHeadPrefetchTask: Task<Void, Never>?
     private var playbackSurfaceReadyMid: String?
     private var pendingSurfacePlayback: (player: AVPlayer, item: AVPlayerItem, log: String)?
     private var playbackSurfaceFallbackTask: Task<Void, Never>?
@@ -1375,6 +1406,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
             SharedAssetCache.shared.prepareUncachedFullscreenLoad(for: mid)
         }
         prewarmedNextVideoMid = nil
+        nextVideoHeadPrefetchTask?.cancel()
+        nextVideoHeadPrefetchTask = nil
         print("🎬 [FullScreenVideoManager] Async asset load start for \(shortMID(mid)): url=\(url.absoluteString)")
         
         initializePlayerEarly()
@@ -1439,7 +1472,7 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
                     self.fullscreenLoadTask = nil
 
                     print("ERROR: [FullScreenVideoManager] Failed to load video: \(error)")
-                    self.failFullscreenVideoLoad(failedMid: mid, reason: "async player creation failed: \(error.localizedDescription)", deleteDiskCache: true, advanceToNext: false)
+                    self.failFullscreenVideoLoad(failedMid: mid, reason: "async player creation failed: \(error.localizedDescription)", deleteDiskCache: !isNetworkFailure(error), advanceToNext: false)
                 }
             }
         }
@@ -1473,6 +1506,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
         nearEndAdvanceTask?.cancel()
         nearEndAdvanceTask = nil
         prewarmedNextVideoMid = nil
+        nextVideoHeadPrefetchTask?.cancel()
+        nextVideoHeadPrefetchTask = nil
 
     }
     
@@ -1631,7 +1666,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
                     guard let self else { return }
                     print("🎬 [FullScreenVideoManager] itemStatus \(self.shortMID(self.currentVideoMid)): \(self.playerDiagnostic(player, item: playerItem))")
                     if playerItem.status == .failed {
-                        self.failFullscreenVideoLoad(reason: "item status failed", deleteDiskCache: true, advanceToNext: false)
+                        if self.rebuildAfterSegmentTimeoutIfDownloading(player: player, item: playerItem, error: playerItem.error) { return }
+                        self.failFullscreenVideoLoad(reason: "item status failed", deleteDiskCache: !isNetworkFailure(playerItem.error), advanceToNext: false)
                         return
                     }
                     updateBufferingState()
@@ -1686,7 +1722,7 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
 
                 guard player.rate > 0 || self.isPlaying,
                       let remaining = self.timeRemaining(for: item, player: player),
-                      remaining <= 3.0,
+                      remaining <= FeedPlaybackTuning.fullscreenNextVideoPrefetchSeconds,
                       remaining > 0 else {
                     return
                 }
@@ -1722,6 +1758,20 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
             tweetId: next.tweet.mid,
             mediaType: attachment.type
         )
+
+        // Same head prefetch the feed's idle preload uses, at the same preload priority:
+        // these downloads yield to the playing video and need no player.
+        let mediaID = attachment.mid
+        let isHLS = attachment.type == .hls_video
+        let seconds = FeedPlaybackTuning.fullscreenNextVideoPrefetchSeconds
+        nextVideoHeadPrefetchTask?.cancel()
+        nextVideoHeadPrefetchTask = Task.detached(priority: .utility) {
+            if isHLS {
+                await LocalHTTPServer.shared.prefetchHLSHead(videoURL: url, mediaID: mediaID, seconds: seconds)
+            } else {
+                await ProgressiveHeadPrefetch.run(remoteURL: url, mediaID: mediaID, seconds: seconds)
+            }
+        }
     }
     
     /// Setup video completion observer
@@ -1884,8 +1934,31 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
         guard isPlaying || wasPlayingBeforeWaiting else { return }
         print("🎬 [FullScreenVideoManager] retryCheck \(shortMID(currentVideoMid)): \(playerDiagnostic(player, item: playerItem))")
 
+        let gapResumeTime = hlsGapResumeTime(player: player, item: playerItem)
+
+        // Frames are advancing, so any earlier rebuild worked: a later stall in this video
+        // gets its own rebuild before the video is given up.
+        if player.timeControlStatus == .playing, gapResumeTime == nil {
+            fullscreenStallItemRebuildCount = 0
+        }
+
+        // AVPlayer gave up on a segment and is running its clock through the gap. Rebuild
+        // at the last loaded position: the proxy keeps downloading the abandoned segment,
+        // so the new item gets it once it is cached. While that download runs, rebuilding
+        // is free of the per-video budget; without one, the budget bounds the retries.
+        if let gapResumeTime, let mid = currentVideoMid {
+            print("🎬 [FullScreenVideoManager] playing past loaded data \(shortMID(mid)): resume=\(String(format: "%.2f", gapResumeTime.seconds)), \(playerDiagnostic(player, item: playerItem))")
+            if LocalHTTPServer.shared.hasActiveHLSSegmentDownloads(for: mid) || fullscreenStallItemRebuildCount < 1 {
+                rebuildFullscreenItemAfterStall(player: player, item: playerItem, mid: mid, resumeAt: gapResumeTime)
+            } else {
+                failFullscreenVideoLoad(reason: "HLS segments skipped after rebuild", deleteDiskCache: false, advanceToNext: true)
+            }
+            return
+        }
+
         if playerItem.status == .failed || player.error != nil || playerItem.error != nil {
-            failFullscreenVideoLoad(reason: "retry detected failed item", deleteDiskCache: true, advanceToNext: false)
+            if rebuildAfterSegmentTimeoutIfDownloading(player: player, item: playerItem, error: playerItem.error ?? player.error) { return }
+            failFullscreenVideoLoad(reason: "retry detected failed item", deleteDiskCache: !isNetworkFailure(playerItem.error ?? player.error), advanceToNext: false)
             return
         }
 
@@ -1929,6 +2002,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
             && bufferedAhead < 0.25
         if player.timeControlStatus != .playing && (player.rate == 0 || isWaitingWithoutBuffer) {
             let currentTime = player.currentTime()
+            let stalledMid = currentVideoMid
+            let upstreamBytesAtSeek = stalledMid.map { LocalHTTPServer.shared.hlsUpstreamBytesReceived(for: $0) } ?? 0
             print("🎬 [FullScreenVideoManager] retry seek-current \(shortMID(currentVideoMid)): target=\(String(format: "%.2f", currentTime.seconds)), \(playerDiagnostic(player, item: playerItem))")
             
             // Clean up old observer
@@ -2000,6 +2075,15 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
                                     self.startRetryMonitoring()
                                     return
                                 }
+                                // An HLS segment reaches AVPlayer only once it is fully
+                                // downloaded, so buffered time stays flat while a large one
+                                // arrives. Bytes arriving from upstream mean it is not dead.
+                                let upstreamBytes = stalledMid.map { LocalHTTPServer.shared.hlsUpstreamBytesReceived(for: $0) } ?? 0
+                                if upstreamBytes > upstreamBytesAtSeek {
+                                    print("🎬 [FullScreenVideoManager] retry segment still downloading \(self.shortMID(stalledMid)): +\((upstreamBytes - upstreamBytesAtSeek) / 1024) KB in \(Int(self.fullscreenRetryBufferTimeout))s - waiting")
+                                    self.startRetryMonitoring()
+                                    return
+                                }
                                 self.bufferObserver?.invalidate()
                                 self.bufferObserver = nil
                                 if let player = self.singletonPlayer,
@@ -2021,7 +2105,42 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
         }
     }
 
-    private func rebuildFullscreenItemAfterStall(player: AVPlayer, item: AVPlayerItem, mid: String) {
+    /// When AVPlayer fails an HLS item because a segment took too long (-12889) while the
+    /// proxy is still downloading that segment, rebuild the item instead of giving up: the
+    /// new item joins the running download and gets the segment the moment it is cached.
+    /// The download is bounded by its own 90s no-data timeout; once none is running, the
+    /// failure takes the normal path. Returns true when it handled the failure.
+    private func rebuildAfterSegmentTimeoutIfDownloading(player: AVPlayer?, item: AVPlayerItem, error: Error?) -> Bool {
+        guard isHLSSegmentTimeout(error),
+              let player,
+              let mid = currentVideoMid,
+              LocalHTTPServer.shared.hasActiveHLSSegmentDownloads(for: mid) else { return false }
+        print("🎬 [FullScreenVideoManager] segment timeout while \(shortMID(mid)) segment still downloading - rebuilding item")
+        rebuildFullscreenItemAfterStall(player: player, item: item, mid: mid)
+        return true
+    }
+
+    /// When AVPlayer cannot get an HLS segment in time it skips it and keeps playing:
+    /// timeControlStatus stays .playing and the clock runs while no loaded range holds the
+    /// current time, so the picture freezes with no spinner and the video eventually
+    /// "finishes". Returns where real video stopped (the end of the last loaded range before
+    /// the current time), or nil while playback is inside loaded data.
+    private func hlsGapResumeTime(player: AVPlayer, item: AVPlayerItem) -> CMTime? {
+        guard player.timeControlStatus == .playing,
+              lastRequestedFullscreenVideo?.mediaType == .hls_video else { return nil }
+        let now = player.currentTime()
+        let ranges = item.loadedTimeRanges.map(\.timeRangeValue)
+        guard !ranges.contains(where: { CMTimeRangeContainsTime($0, time: now) }) else { return nil }
+        let lastEnd = ranges
+            .map { CMTimeRangeGetEnd($0) }
+            .filter { CMTimeCompare($0, now) <= 0 }
+            .max { CMTimeCompare($0, $1) < 0 } ?? .zero
+        // A second past the data, not a frame boundary between two loaded ranges.
+        guard CMTimeGetSeconds(now) - CMTimeGetSeconds(lastEnd) > 1.0 else { return nil }
+        return lastEnd
+    }
+
+    private func rebuildFullscreenItemAfterStall(player: AVPlayer, item: AVPlayerItem, mid: String, resumeAt: CMTime? = nil) {
         guard isActive,
               singletonPlayer === player,
               player.currentItem === item,
@@ -2033,7 +2152,7 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
         }
 
         fullscreenStallItemRebuildCount += 1
-        let resumeTime = player.currentTime()
+        let resumeTime = resumeAt ?? player.currentTime()
         let duration = item.duration
         if resumeTime.isValid, resumeTime.seconds.isFinite, resumeTime.seconds > 0.25 {
             saveFullscreenPlaybackState(
@@ -2181,7 +2300,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
                         self.itemStatusObserver = nil
                     } else if item.status == .failed {
                         print("❌ [FullScreenVideoManager] PlayerItem failed: \(item.error?.localizedDescription ?? "unknown")")
-                        self.failFullscreenVideoLoad(reason: "deferred item status failed", deleteDiskCache: true, advanceToNext: false)
+                        if self.rebuildAfterSegmentTimeoutIfDownloading(player: self.singletonPlayer, item: item, error: item.error) { return }
+                        self.failFullscreenVideoLoad(reason: "deferred item status failed", deleteDiskCache: !isNetworkFailure(item.error), advanceToNext: false)
                     }
                 }
             }
