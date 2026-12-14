@@ -1195,11 +1195,6 @@ struct SimpleVideoPlayer: View {
             SharedAssetCache.shared.markAsVisible(mid)
         }
         
-        // Handle idle timer for fullscreen modes
-        if mode == .mediaBrowser {
-            UIApplication.shared.isIdleTimerDisabled = true
-        }
-        
         // Fullscreen always tries to set up its player regardless of shouldLoadVideo.
         if mode == .mediaBrowser {
             if player == nil {
@@ -1312,10 +1307,7 @@ struct SimpleVideoPlayer: View {
         timeRemainingDisplayTask?.cancel()
         timeRemainingDisplayTask = nil
         
-        // Handle idle timer for fullscreen modes
         if mode == .mediaBrowser {
-            UIApplication.shared.isIdleTimerDisabled = false
-            
             // Before exiting full screen, restore the mute state to global mute state
             // This ensures the player instance is properly muted when returning to MediaCell
             if let player = player {

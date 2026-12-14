@@ -404,7 +404,7 @@ struct MediaBrowserView: View {
             }
             .onAppear {
                 isVisible = true
-                UIApplication.shared.isIdleTimerDisabled = true
+                KeepAwake.set(.fullscreenMedia, true)
                 startControlsTimer()
                 
                 // Don't stop all videos - only the video entering fullscreen will pause itself
@@ -427,7 +427,7 @@ struct MediaBrowserView: View {
             }
             .onDisappear {
                 isVisible = false
-                UIApplication.shared.isIdleTimerDisabled = false
+                KeepAwake.set(.fullscreenMedia, false)
                 
                 // Don't resume all videos - each video will resume automatically when it becomes visible
                 // This allows videos that were already playing to continue, and only the exiting video to resume if needed

@@ -39,7 +39,7 @@ final class UploadProgressManager: ObservableObject {
     private init() {
         background.didStart = { [weak self] in
             self?.canContinueInBackground = true
-            UIApplication.shared.isIdleTimerDisabled = false
+            KeepAwake.set(.upload, false)
         }
         background.didExpire = { [weak self] in
             guard let self else { return }
@@ -48,7 +48,7 @@ final class UploadProgressManager: ObservableObject {
             VideoConversionService.shared.cancelCurrentConversion()
             self.stageMessage = NSLocalizedString("Upload paused. You can retry when you return.", comment: "Upload paused")
             self.currentStage = .failed
-            UIApplication.shared.isIdleTimerDisabled = false
+            KeepAwake.set(.upload, false)
         }
     }
 
@@ -84,7 +84,7 @@ final class UploadProgressManager: ObservableObject {
             worker = nil
             activeID = nil
             isProcessingVideo = false
-            UIApplication.shared.isIdleTimerDisabled = false
+            KeepAwake.set(.upload, false)
         }
         while !queue.isEmpty && !Task.isCancelled {
             let entry = queue.removeFirst()
@@ -100,7 +100,7 @@ final class UploadProgressManager: ObservableObject {
             progress = 0
             isProcessingVideo = pending.hasVideos
             canContinueInBackground = false
-            UIApplication.shared.isIdleTimerDisabled = true
+            KeepAwake.set(.upload, true)
             // Requests originate only from the user-started foreground queue.
             // Pending recovery waits for the user's Retry button.
             background.request(title: uploadTitle, message: stageMessage)
@@ -208,7 +208,7 @@ final class UploadProgressManager: ObservableObject {
     }
 
     private func scheduleDismissal(after seconds: Double) {
-        UIApplication.shared.isIdleTimerDisabled = false
+        KeepAwake.set(.upload, false)
         dismissal?.cancel()
         dismissal = Task {
             do { try await Task.sleep(for: .seconds(seconds)) } catch { return }
