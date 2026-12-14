@@ -246,11 +246,8 @@ struct MediaBrowserView: View {
                 showControls = false
                 let slideDistance = UIScreen.main.bounds.height
 
-                withAnimation(.easeOut(duration: 0.14)) {
-                    dragOffset = CGSize(width: 0, height: -slideDistance)
-                }
-
-                try? await Task.sleep(nanoseconds: 140_000_000)
+                // The new page starts below the screen, hidden under a still of the old one.
+                let outgoingPage = OutgoingPageSnapshot.cover()
                 isTransitioning = true
                 transitionOffset = slideDistance
 
@@ -275,11 +272,9 @@ struct MediaBrowserView: View {
                     )
                 }
 
-                withAnimation(.easeInOut(duration: 0.22)) {
+                await OutgoingPageSnapshot.push(outgoingPage) {
                     transitionOffset = 0
                 }
-
-                try? await Task.sleep(nanoseconds: 220_000_000)
                 isTransitioning = false
                 isCompletingVerticalAdvance = false
                 suppressPagingAnimation = false
@@ -496,7 +491,8 @@ struct MediaBrowserView: View {
         }
 
         private func contentScale(for index: Int) -> CGFloat {
-            guard index == currentIndex else { return 1.0 }
+            // Shrinking is drag feedback; a page being pushed in keeps its full size.
+            guard index == currentIndex, !isTransitioning else { return 1.0 }
             let progress = min(abs(verticalOffset(for: index)), 520.0)
             return max(0.78, 1.0 - progress / 1300.0)
         }
@@ -644,11 +640,8 @@ struct MediaBrowserView: View {
                 showControls = false
                 let slideDistance = UIScreen.main.bounds.height
 
-                withAnimation(.easeOut(duration: 0.14)) {
-                    dragOffset = CGSize(width: 0, height: -slideDistance)
-                }
-
-                try? await Task.sleep(nanoseconds: 140_000_000)
+                // The new page starts below the screen, hidden under a still of the old one.
+                let outgoingPage = OutgoingPageSnapshot.cover()
                 isTransitioning = true
                 transitionOffset = slideDistance
 
@@ -660,11 +653,9 @@ struct MediaBrowserView: View {
 
                 loadSelectedVideoIfNeeded(reason: "verticalSwipe")
 
-                withAnimation(.easeInOut(duration: 0.22)) {
+                await OutgoingPageSnapshot.push(outgoingPage) {
                     transitionOffset = 0
                 }
-
-                try? await Task.sleep(nanoseconds: 220_000_000)
                 isTransitioning = false
                 isCompletingVerticalAdvance = false
                 suppressPagingAnimation = false
@@ -794,6 +785,47 @@ struct MediaBrowserView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
 
+    }
+
+    /// The outgoing page of a vertical advance. Fullscreen has one shared player, so the old
+    /// and new videos cannot both be on screen; the old page leaves as a still of its last
+    /// frame, pushed up by the new page as it slides in from the bottom.
+    @MainActor
+    enum OutgoingPageSnapshot {
+        static let pushDuration: TimeInterval = 0.35
+
+        /// Covers the window with a still of what it shows now, so the page underneath can
+        /// change out of sight.
+        static func cover() -> UIView? {
+            guard let window = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene })
+                .flatMap(\.windows)
+                .first(where: \.isKeyWindow),
+                  let snapshot = window.snapshotView(afterScreenUpdates: false) else { return nil }
+            snapshot.frame = window.bounds
+            snapshot.isUserInteractionEnabled = false
+            window.addSubview(snapshot)
+            return snapshot
+        }
+
+        /// Slides the still up and out while `slideNewPageIn` animates the new page up from
+        /// below, with the same duration and curve, so the new page pushes the old one away.
+        /// Returns when the push has finished.
+        static func push(_ snapshot: UIView?, slideNewPageIn: () -> Void) async {
+            // One frame for the new page to lay out at its start position below the screen.
+            try? await Task.sleep(nanoseconds: 16_000_000)
+            if let snapshot {
+                UIView.animate(withDuration: pushDuration, delay: 0, options: [.curveEaseInOut]) {
+                    snapshot.transform = CGAffineTransform(translationX: 0, y: -snapshot.bounds.height)
+                } completion: { _ in
+                    snapshot.removeFromSuperview()
+                }
+            }
+            withAnimation(.easeInOut(duration: pushDuration)) {
+                slideNewPageIn()
+            }
+            try? await Task.sleep(nanoseconds: UInt64(pushDuration * 1_000_000_000))
+        }
     }
 
     static func currentBottomSafeAreaInset() -> CGFloat {
