@@ -404,7 +404,6 @@ struct MediaBrowserView: View {
             }
             .onAppear {
                 isVisible = true
-                KeepAwake.set(.fullscreenMedia, true)
                 startControlsTimer()
                 
                 // Don't stop all videos - only the video entering fullscreen will pause itself
@@ -414,6 +413,11 @@ struct MediaBrowserView: View {
                 DispatchQueue.main.async {
                     loadSelectedVideoIfNeeded(reason: "contentAppear")
                 }
+            }
+            // Keep the screen awake only while fullscreen video plays, so a paused
+            // video or a photo lets the device sleep as usual.
+            .onReceive(FullScreenVideoManager.shared.$isPlaying) { playing in
+                KeepAwake.set(.fullscreenMedia, playing && isVisible)
             }
             .onReceive(NotificationCenter.default.publisher(for: .reloadVisibleVideosOnly)) { _ in
                 DispatchQueue.main.asyncAfter(deadline: .now() + 0.15) {
