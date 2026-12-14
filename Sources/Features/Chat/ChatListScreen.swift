@@ -414,8 +414,8 @@ private struct NavigationBarShadowHider: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: UIViewController, context: Context) {
         DispatchQueue.main.async {
             guard let navigationBar = controller.navigationController?.navigationBar,
-                  let topItem = controller.navigationController?.topViewController?.navigationItem,
-                  let appearance = navigationBar.standardAppearance.copy() as? UINavigationBarAppearance else { return }
+                  let topItem = controller.navigationController?.topViewController?.navigationItem else { return }
+            let appearance = navigationBar.standardAppearance.copy()
             appearance.shadowColor = .clear
             topItem.standardAppearance = appearance
             topItem.scrollEdgeAppearance = appearance
