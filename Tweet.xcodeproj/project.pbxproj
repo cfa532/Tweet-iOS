@@ -1187,7 +1187,7 @@
 				CODE_SIGN_ENTITLEMENTS = Tweet/Tweet.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Tweet/Tweet-Mac.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 168;
+				CURRENT_PROJECT_VERSION = 169;
 				DEVELOPMENT_ASSET_PATHS = "\"Tweet/Preview Content\"";
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
 				ENABLE_PREVIEWS = YES;
@@ -1260,7 +1260,7 @@
 				CODE_SIGN_ENTITLEMENTS = Tweet/Tweet.entitlements;
 				"CODE_SIGN_ENTITLEMENTS[sdk=macosx*]" = "Tweet/Tweet-Mac.entitlements";
 				CODE_SIGN_STYLE = Automatic;
-				CURRENT_PROJECT_VERSION = 168;
+				CURRENT_PROJECT_VERSION = 169;
 				DEVELOPMENT_ASSET_PATHS = "\"Tweet/Preview Content\"";
 				DEVELOPMENT_TEAM = 96LBXG78A7;
 				"ENABLE_HARDENED_RUNTIME[sdk=macosx*]" = YES;
