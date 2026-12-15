@@ -161,7 +161,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
              "set_user_avatar", "delete_account", "message_outgoing", "message_fetch",
              "message_conversations", "message_history", "message_delete":
             return params["userid"] as? String
-        case "add_tweet":
+        case "add_tweet", "retweet_comment":
             return field("authorId", inJSON: "tweet")
         case "add_comment":
             return field("authorId", inJSON: "comment")
@@ -4228,11 +4228,13 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     }
 
     /// Asks the node which account a Leither session controls. `username` and
-    /// `password` are a guest's; an owner's session needs neither.
+    /// `password` are a guest's; an owner's session needs neither. Without a
+    /// session the node checks them against the password stored in the account.
     private func accountForSession(
-        _ sid: String, username: String?, password: String?, using client: HproseClient
+        _ sid: String?, username: String?, password: String?, using client: HproseClient
     ) async throws -> [String: Any] {
-        var params: [String: Any] = ["aid": appId, "ver": "last", "version": "v2", "usersid": sid]
+        var params: [String: Any] = ["aid": appId, "ver": "last", "version": "v2"]
+        if let sid { params["usersid"] = sid }
         if let username { params["username"] = username }
         if let password { params["password"] = password }
         let raw = await sendApplication(using: client, entry: "login", params: params)
@@ -4286,6 +4288,43 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         _ = try await accountForSession(signedIn.sid, username: username, password: password, using: root.client)
         OwnerCredentialStore.save(.init(username: username, password: password), for: accountID)
         await UserSessionStore.shared.setSession(signedIn.sid, accountID: accountID, node: root.node)
+    }
+
+    /// Whether the signed-in account has nothing on this device to open a session
+    /// with, on a root that checks sessions. The credential is saved only when the
+    /// user types it, so an account that has stayed signed in since before sessions
+    /// has none, and every write it makes goes out without one.
+    func needsPasswordForSession() async -> Bool {
+        let (user, accountID, username) = await MainActor.run {
+            (self.appUser, self.appUser.mid, self.appUser.isGuest ? nil : self.appUser.username)
+        }
+        guard username?.isEmpty == false,
+              OwnerCredentialStore.load(for: accountID) == nil,
+              OwnerIdentityStore.load()?.accountID != accountID else {
+            return false
+        }
+        return await sessionRoot(of: user) != nil
+    }
+
+    /// Gives the signed-in account a session without signing it out, which would
+    /// clear its chats. Throws the error to show.
+    func confirmPasswordForSession(_ password: String) async throws {
+        let (user, accountID, username) = await MainActor.run {
+            (self.appUser, self.appUser.mid, self.appUser.username ?? "")
+        }
+        if await sessionLogin(user, username: username, password: password) { return }
+        guard let root = await sessionRoot(of: user) else {
+            throw NSError(domain: "UserSession", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Login failed", comment: "Generic login failure message")])
+        }
+        do {
+            // Binding registers whatever password it is given with Leither, so a
+            // mistyped one must be refused here: once registered, it would keep
+            // the right password from ever opening a session.
+            _ = try await accountForSession(nil, username: username, password: password, using: root.client)
+            try await bindLegacyAccount(accountID, username: username, password: password, root: root)
+        } catch {
+            throw NSError(domain: "UserSession", code: -1, userInfo: [NSLocalizedDescriptionKey: localizeLoginError(error.localizedDescription)])
+        }
     }
 
     /// Pairs this device with a node as one of its owners, from the identity

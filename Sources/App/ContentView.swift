@@ -7,6 +7,56 @@ private struct ToastItem: Equatable, Identifiable {
     let message: String
 }
 
+/// Asks an account that stayed signed in since before sessions for its password, once
+/// per launch. Without it the device cannot open a session, and the server will refuse
+/// its posts, likes and messages once sessions are required.
+private struct ConfirmPasswordPrompt: ViewModifier {
+    @State private var asked = false
+    @State private var isPresented = false
+    @State private var username = ""
+    @State private var password = ""
+    @State private var errorMessage: String?
+
+    func body(content: Content) -> some View {
+        content
+            .onReceive(NotificationCenter.default.publisher(for: .appUserReady)) { _ in
+                guard !asked else { return }
+                Task {
+                    guard await HproseInstance.shared.needsPasswordForSession(), !asked else { return }
+                    asked = true
+                    username = HproseInstance.shared.appUser.username ?? ""
+                    isPresented = true
+                }
+            }
+            .alert(NSLocalizedString("Enter your password", comment: "Password prompt title"), isPresented: $isPresented) {
+                SecureField(NSLocalizedString("Password", comment: "Password field"), text: $password)
+                Button(NSLocalizedString("Later", comment: "Dismiss the password prompt"), role: .cancel) {
+                    password = ""
+                }
+                Button(NSLocalizedString("Login", comment: "Login button"), action: submit)
+            } message: {
+                Text(errorMessage ?? String(
+                    format: NSLocalizedString("Enter the password for @%@ to keep posting and messaging on this device. A coming server update will need it.", comment: "Password prompt message"),
+                    username
+                ))
+            }
+    }
+
+    private func submit() {
+        let entered = password
+        password = ""
+        Task {
+            do {
+                try await HproseInstance.shared.confirmPasswordForSession(entered)
+            } catch {
+                // An alert closes on every button, so a failure opens it again.
+                errorMessage = error.localizedDescription
+                isPresented = true
+            }
+        }
+    }
+}
+
 // Main ContentView
 @available(iOS 17.0, *)
 struct ContentView: View {
@@ -348,6 +398,7 @@ struct ContentView: View {
             desktopActions.disconnect()
             #endif
         }
+        .modifier(ConfirmPasswordPrompt())
         .environmentObject(hproseInstance)
         .environmentObject(themeManager)
     }

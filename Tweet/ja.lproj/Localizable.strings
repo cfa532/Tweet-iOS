@@ -862,3 +862,5 @@
 "A tweet cannot embed itself." = "ツイート自体を埋め込むことはできません。";
 "The tweet does not belong to this user." = "このツイートは指定されたユーザーのものではありません。";
 "This server does not support editing embedded tweets yet." = "このサーバーは埋め込みツイートの編集にまだ対応していません。";
+"Enter the password for @%@ to keep posting and messaging on this device. A coming server update will need it." = "このデバイスで投稿とメッセージを続けるには、@%@ のパスワードを入力してください。今後のサーバー更新で必要になります。";
+"Could not open a session on your account’s server. Please try again." = "アカウントのサーバーでセッションを開始できませんでした。もう一度お試しください。";
