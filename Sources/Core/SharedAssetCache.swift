@@ -2213,7 +2213,10 @@ class SharedAssetCache: ObservableObject {
         }
         guard let image, !Task.isCancelled else { return false }
         if cachedThumbnail(for: mediaID) == nil {
-            storeCachedThumbnail(image, for: mediaID, source: "poster")
+            // A poster JPEG keeps the video frame's BT.709 tag, so it needs the same
+            // retagging as a generated cover or the handoff to the player flicks.
+            let cover = image.cgImage.map(VideoFrameExtractor.coverImage(fromGenerated:)) ?? image
+            storeCachedThumbnail(cover, for: mediaID, source: "poster")
         }
         return cachedThumbnail(for: mediaID) != nil
     }
