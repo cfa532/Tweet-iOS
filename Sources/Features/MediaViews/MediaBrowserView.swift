@@ -793,6 +793,8 @@ struct MediaBrowserView: View {
     @MainActor
     enum OutgoingPageSnapshot {
         static let pushDuration: TimeInterval = 0.5
+        /// The old page shrinks as it leaves, to the size Android's swipe-up shrinks a video to.
+        static let outgoingEndScale: CGFloat = 0.8
 
         /// Covers the window with a still of what it shows now, so the page underneath can
         /// change out of sight.
@@ -808,8 +810,9 @@ struct MediaBrowserView: View {
             return snapshot
         }
 
-        /// Slides the still up and out while `slideNewPageIn` animates the new page up from
-        /// below, with the same duration and curve, so the new page pushes the old one away.
+        /// Slides the still up and out, shrinking it, while `slideNewPageIn` animates the new
+        /// page up from below, with the same duration and curve, so the new page pushes the
+        /// old one away.
         /// Returns when the push has finished.
         static func push(_ snapshot: UIView?, slideNewPageIn: () -> Void) async {
             // One frame for the new page to lay out at its start position below the screen.
@@ -817,6 +820,7 @@ struct MediaBrowserView: View {
             if let snapshot {
                 UIView.animate(withDuration: pushDuration, delay: 0, options: [.curveEaseInOut]) {
                     snapshot.transform = CGAffineTransform(translationX: 0, y: -snapshot.bounds.height)
+                        .scaledBy(x: outgoingEndScale, y: outgoingEndScale)
                 } completion: { _ in
                     snapshot.removeFromSuperview()
                 }
