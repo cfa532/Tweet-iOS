@@ -792,7 +792,7 @@ struct MediaBrowserView: View {
     /// frame, pushed up by the new page as it slides in from the bottom.
     @MainActor
     enum OutgoingPageSnapshot {
-        static let pushDuration: TimeInterval = 0.35
+        static let pushDuration: TimeInterval = 0.5
 
         /// Covers the window with a still of what it shows now, so the page underneath can
         /// change out of sight.
