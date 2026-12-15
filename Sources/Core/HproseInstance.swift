@@ -4245,17 +4245,33 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         return reply
     }
 
+    /// Signs in as the Leither user behind an account, and returns the name that
+    /// worked, which is the one to keep for later sign-ins. Leither's names are
+    /// shared by everything on the node, so an account whose username was taken
+    /// there is known by its account ID instead (see `bindLegacyAccount`). The ID is
+    /// tried first: the username may be someone else's, with the same password.
+    private func guestSignIn(
+        _ accountID: String, username: String, password: String, using client: HproseClient
+    ) async -> (sid: String, name: String)? {
+        for name in [accountID, username] {
+            if let signedIn = await leitherSignIn("Login", args: [name, password], using: client) {
+                return (signedIn.sid, name)
+            }
+        }
+        return nil
+    }
+
     /// Signs a guest in through Leither on the account's root node. False when
     /// that does not apply, so the caller falls back to the stored-password login.
     private func sessionLogin(_ loginUser: User, username: String, password: String) async -> Bool {
+        let loginMid = await MainActor.run { loginUser.mid }
         guard let root = await sessionRoot(of: loginUser),
-              let signedIn = await leitherSignIn("Login", args: [username, password], using: root.client),
-              (try? await accountForSession(signedIn.sid, username: username, password: password, using: root.client)) != nil else {
+              let guest = await guestSignIn(loginMid, username: username, password: password, using: root.client),
+              (try? await accountForSession(guest.sid, username: username, password: password, using: root.client)) != nil else {
             return false
         }
-        let loginMid = await MainActor.run { loginUser.mid }
-        OwnerCredentialStore.save(.init(username: username, password: password), for: loginMid)
-        await UserSessionStore.shared.setSession(signedIn.sid, accountID: loginMid, node: root.node)
+        OwnerCredentialStore.save(.init(username: guest.name, password: password), for: loginMid)
+        await UserSessionStore.shared.setSession(guest.sid, accountID: loginMid, node: root.node)
         await MainActor.run {
             self.preferenceHelper?.setUserId(loginUser.mid)
             self.appUser = loginUser
@@ -4268,16 +4284,27 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     }
 
     /// An account created before sessions has its password stored in the account
-    /// and none in Leither. After such a login succeeds, register the same
-    /// username and password with Leither on the root node and have the node bind
-    /// the account to that Leither user, so its writes can be verified from now on.
+    /// and none in Leither. After such a login succeeds, register the same password
+    /// with Leither on the root node, under the username or, when that name is taken
+    /// there, under the account ID. The node then binds the account to that Leither
+    /// user, so its writes can be verified from now on.
     private func bindLegacyAccount(
         _ accountID: String, username: String, password: String, root: (client: HproseClient, node: String)
     ) async throws {
-        // Fails when Leither already knows the name; the sign-in below settles
-        // whether the password matches.
-        _ = await HproseTransport.invoke("Register", using: root.client, args: [username, password, ""])
-        guard let signedIn = await leitherSignIn("Login", args: [username, password], using: root.client) else {
+        // A name is claimed with whatever password it is given, and would then keep
+        // the right one from ever opening a session. So the root checks the password
+        // first, and says whether the account already has its Leither user.
+        let reply = try await accountForSession(nil, username: username, password: password, using: root.client)
+        let isBound = (reply["user"] as? [String: Any])?["authUid"] != nil
+        var guest: (sid: String, name: String)?
+        for name in [username, accountID] where guest == nil && !isBound {
+            // Fails when the name is taken; the sign-in settles whether it is ours.
+            _ = await HproseTransport.invoke("Register", using: root.client, args: [name, password, ""])
+            if let signedIn = await leitherSignIn("Login", args: [name, password], using: root.client) {
+                guest = (signedIn.sid, name)
+            }
+        }
+        guard let guest else {
             throw NSError(domain: "UserSession", code: -1, userInfo: [
                 NSLocalizedDescriptionKey: NSLocalizedString(
                     "Could not open a session on your account’s server. Please try again.",
@@ -4285,9 +4312,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 )
             ])
         }
-        _ = try await accountForSession(signedIn.sid, username: username, password: password, using: root.client)
-        OwnerCredentialStore.save(.init(username: username, password: password), for: accountID)
-        await UserSessionStore.shared.setSession(signedIn.sid, accountID: accountID, node: root.node)
+        _ = try await accountForSession(guest.sid, username: username, password: password, using: root.client)
+        OwnerCredentialStore.save(.init(username: guest.name, password: password), for: accountID)
+        await UserSessionStore.shared.setSession(guest.sid, accountID: accountID, node: root.node)
     }
 
     /// Whether the signed-in account has nothing on this device to open a session
@@ -4317,10 +4344,6 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             throw NSError(domain: "UserSession", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Login failed", comment: "Generic login failure message")])
         }
         do {
-            // Binding registers whatever password it is given with Leither, so a
-            // mistyped one must be refused here: once registered, it would keep
-            // the right password from ever opening a session.
-            _ = try await accountForSession(nil, username: username, password: password, using: root.client)
             try await bindLegacyAccount(accountID, username: username, password: password, root: root)
         } catch {
             throw NSError(domain: "UserSession", code: -1, userInfo: [NSLocalizedDescriptionKey: localizeLoginError(error.localizedDescription)])

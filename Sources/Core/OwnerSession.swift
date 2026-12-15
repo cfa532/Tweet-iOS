@@ -246,7 +246,8 @@ enum OwnerIdentityStore {
     }
 }
 
-/// A guest's username and password.
+/// A guest's Leither name and password. The name is the account's username, or its
+/// account ID when the username was already taken on the root node.
 ///
 /// A node keeps sessions in memory: one expires after an hour, and all are lost
 /// when the node restarts. Signing in again needs the password long after the
