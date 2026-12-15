@@ -23,6 +23,12 @@ class EmbeddedTweetUIView: UIView {
         #endif
     }
     static let placeholderHeight: CGFloat = 36
+    /// The card's text column shows at most `TweetBodyUIView.maxContentLines` lines beside the
+    /// thumbnail, so ~1K UTF-16 units covers it even for narrow Latin text on the widest iPad.
+    /// UILabel shapes the whole string it is given when the text is set (on the main thread,
+    /// inside cellForRowAt), so the feed body's 4,096 bound was still a visible stall here:
+    /// a 3,062-unit CJK quote cost ~53ms in one assignment.
+    private static let maxPreviewUTF16Length = 1_024
     // The card's left edge extends past the feed's content column by this inset.
     static let leadingExtension: CGFloat = 4
 
@@ -200,9 +206,11 @@ class EmbeddedTweetUIView: UIView {
             .joined(separator: "\n\n")
         // A line cap does not stop CoreText from shaping the whole string it is given,
         // so a long quoted document still stalled the cell. Hand the label only a
-        // bounded prefix — the same bound the feed body uses — which is far more than
-        // this clipped card can show.
-        textLabel.text = TweetBodyUIView.contentForTruncationLayout(previewText).text
+        // prefix sized to what this clipped card can show.
+        textLabel.text = TweetBodyUIView.contentForTruncationLayout(
+            previewText,
+            maxLength: Self.maxPreviewUTF16Length
+        ).text
 
         avatarSubscription = tweet.$author
             .compactMap { $0 }

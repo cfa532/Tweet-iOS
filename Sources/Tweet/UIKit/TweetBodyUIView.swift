@@ -817,12 +817,15 @@ class TweetBodyUIView: UIView {
     /// Bounds work by UTF-16 code units rather than grapheme count so a single adversarially large
     /// composed character cannot bypass the limit. A split encoding sequence is repaired with the
     /// Unicode replacement character; the eventual seven-line cutoff is far before this boundary.
-    /// Also used by `EmbeddedTweetUIView`, whose quoted-text preview is shorter still.
-    nonisolated static func contentForTruncationLayout(_ content: String) -> (text: String, wasCapped: Bool) {
+    /// Also used by `EmbeddedTweetUIView` with its own, smaller `maxLength`.
+    nonisolated static func contentForTruncationLayout(
+        _ content: String,
+        maxLength: Int = maxTruncationLayoutUTF16Length
+    ) -> (text: String, wasCapped: Bool) {
         let utf16 = content.utf16
         guard let limit = utf16.index(
             utf16.startIndex,
-            offsetBy: maxTruncationLayoutUTF16Length,
+            offsetBy: maxLength,
             limitedBy: utf16.endIndex
         ), limit != utf16.endIndex else {
             return (content, false)
