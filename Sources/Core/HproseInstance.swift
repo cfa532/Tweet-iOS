@@ -141,7 +141,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         }
     }
 
-    /// The account an entry writes to, for the entries where the backend checks
+    /// The account an entry acts for, for the entries where the backend checks
     /// that the caller owns it. Mirrors the `requireOwner` calls in TweetBackendApp;
     /// nil for every other entry.
     nonisolated private static func ownedAccountID(entry: String, params: [String: Any]) -> String? {
@@ -158,7 +158,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             return params["appuserid"] as? String
         case "delete_tweet", "admin_mutate_tweet",
              "toggle_following", "toggle_bookmark", "block_user", "remove_blacklisted_relationship",
-             "set_user_avatar", "delete_account", "message_outgoing", "message_fetch",
+             "set_user_avatar", "delete_account", "message_outgoing", "message_check", "message_fetch",
              "message_conversations", "message_history", "message_delete":
             return params["userid"] as? String
         case "add_tweet", "retweet_comment":
