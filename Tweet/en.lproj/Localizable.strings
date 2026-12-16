@@ -866,3 +866,4 @@
 "This server does not support editing embedded tweets yet." = "This server does not support editing embedded tweets yet.";
 "Enter the password for @%@ to keep posting and messaging on this device. A coming server update will need it." = "Enter the password for @%@ to keep posting and messaging on this device. A coming server update will need it.";
 "Could not open a session on your account’s server. Please try again." = "Could not open a session on your account’s server. Please try again.";
+"Sign out and sign in again, then retry." = "Sign out and sign in again, then retry.";

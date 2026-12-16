@@ -243,7 +243,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     /// Leither holds. Nil when this device holds no secret for the account,
     /// the node does not check sessions, or it refused the sign-in.
     private func userSession(
-        accountID: String, node: String, client: HproseClient, required: Bool = false
+        accountID: String, node: String, client: HproseClient
     ) async -> String? {
         // The account's secret is shown to its own root node and to no other. An
         // owned entry can still be addressed elsewhere — a like or a comment sent
@@ -262,9 +262,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         guard identity != nil || credential != nil else {
             return nil
         }
-        // Entries that require a session already establish that they need a
-        // Leither login. Only optional sessions depend on a health probe.
-        if !required, !(await nodeChecksUserSessions(node: node, client: client)) {
+        guard await nodeChecksUserSessions(node: node, client: client) else {
             return nil
         }
         let signedIn: (sid: String, uid: String)?
@@ -297,45 +295,36 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
     /// sent with that user's Leither session on the target node, so the backend
     /// can verify the caller controls the account. A node that has dropped the
     /// session says so before writing anything, so the request is repeated once
-    /// after signing in again.
+    /// after signing in again. When no session can be opened the user is told to.
     private func invokeApplication(
         using client: HproseClient,
         entry: String,
         params: [String: Any],
         priority: DispatchQoS.QoSClass = .userInitiated
     ) async -> Any? {
-        // Release still accepts unsigned calls for some writes. Moderation
-        // always requires a bound session.
-        let requiresSession = entry == "admin_mutate_tweet"
         guard let accountID = Self.ownedAccountID(entry: entry, params: params),
-              let node = (client as? HproseHttpClient)?.uri,
-              let sid = await userSession(accountID: accountID, node: node, client: client, required: requiresSession) else {
-            if requiresSession {
-                return Self.adminSessionRequiredError()
-            }
+              let node = (client as? HproseHttpClient)?.uri else {
             return await sendApplication(using: client, entry: entry, params: params, priority: priority)
         }
         var ownerParams = params
-        ownerParams["usersid"] = sid
+        if let sid = await userSession(accountID: accountID, node: node, client: client) {
+            ownerParams["usersid"] = sid
+        }
         let response = await sendApplication(using: client, entry: entry, params: ownerParams, priority: priority)
         guard Self.isSessionInvalid(response) else {
             return response
         }
         await UserSessionStore.shared.discard(accountID: accountID, node: node)
-        guard let renewed = await userSession(accountID: accountID, node: node, client: client, required: requiresSession) else {
-            return requiresSession ? Self.adminSessionRequiredError() : response
+        guard let renewed = await userSession(accountID: accountID, node: node, client: client) else {
+            return NSError(domain: "UserSession", code: -1, userInfo: [
+                NSLocalizedDescriptionKey: NSLocalizedString(
+                    "Sign out and sign in again, then retry.",
+                    comment: "A change to the user's own data requires a Leither session"
+                )
+            ])
         }
         ownerParams["usersid"] = renewed
         return await sendApplication(using: client, entry: entry, params: ownerParams, priority: priority)
-    }
-
-    nonisolated private static func adminSessionRequiredError() -> NSError {
-        NSError(domain: "AdminSession", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: NSLocalizedString(
-                "Sign out and sign in again as admin, then retry.",
-                comment: "An admin moderation request requires a Leither session"
-            )
-        ])
     }
 
     private func sendApplication(
@@ -8368,24 +8357,17 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
 
     /// Follows the configured default users as a newly registered account.
     ///
-    /// The registration response is the authoritative source for the new user's
-    /// root host. Looking the user up again here races MiMei publication: the
-    /// account can be committed successfully before provider discovery can find it.
+    /// `rootURL` is where the account was just registered. It is used as it is: the
+    /// new account's session belongs to that address, and looking the user up again
+    /// races MiMei publication, because the account can be committed successfully
+    /// before provider discovery can find it.
     private func autoFollowDefaultUsersAfterRegistration(
         registeredUserId: MimeiId,
         registeredUserHostId: String,
+        rootURL: URL,
         alphaIds: [MimeiId]
     ) async {
-        guard let writableIP = await getHostIP(
-            registeredUserHostId,
-            v4Only: false,
-            usePool: false
-        ), let writableURL = URL(string: "http://\(writableIP)") else {
-            hproseError("DEBUG: [registerUser:background] Could not resolve registered user's root host: \(registeredUserHostId)")
-            return
-        }
-
-        let client = clientPool.getClientByUrl(for: writableURL.absoluteString, timeout: 60)
+        let client = clientPool.getClientByUrl(for: rootURL.absoluteString, timeout: 60)
 
         for alphaId in alphaIds {
             do {
@@ -8471,25 +8453,22 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         let client = clientPool.getClientByUrl(for: baseUrl.absoluteString, timeout: 30)
         let targetUrl = baseUrl.absoluteString
 
-        // On a node that checks sessions, Leither keeps the guest's username and
-        // password and the account stores neither: the session opened here becomes
-        // the identity that controls the new account. An older node still expects
-        // the password inside the account.
-        var userSid: String?
-        if let node = (client as? HproseHttpClient)?.uri, await nodeChecksUserSessions(node: node, client: client) {
-            // Fails when Leither already knows the name on this node, which also
-            // happens when an earlier attempt got this far; the sign-in settles it.
-            _ = await HproseTransport.invoke("Register", using: client, args: [username, password, ""])
-            guard let signedIn = await leitherSignIn("Login", args: [username, password], using: client) else {
-                throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Username is taken", comment: "Registration error message")])
-            }
-            userSid = signedIn.sid
+        // Leither keeps the guest's username and password and the account stores
+        // neither: the session opened here becomes the identity that controls the
+        // new account.
+        guard let node = (client as? HproseHttpClient)?.uri, await nodeChecksUserSessions(node: node, client: client) else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Could not open a session on your account’s server. Please try again.", comment: "Failed to sign in to Leither while binding a legacy account")])
+        }
+        // Fails when Leither already knows the name on this node, which also
+        // happens when an earlier attempt got this far; the sign-in settles it.
+        _ = await HproseTransport.invoke("Register", using: client, args: [username, password, ""])
+        guard let userSid = await leitherSignIn("Login", args: [username, password], using: client)?.sid else {
+            throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Username is taken", comment: "Registration error message")])
         }
 
         // Phase A (demotion prep): User is a @MainActor type — create + encode it on the main actor.
-        let accountPassword = userSid == nil ? password : nil
         let userJsonString: String = try await MainActor.run {
-            let newUser = User(mid: self.appUser.mid, name: alias, username: username, password: accountPassword,
+            let newUser = User(mid: self.appUser.mid, name: alias, username: username, password: nil,
                                profile: profile, cloudDrivePort: cloudDrivePort, hostIds: hosts)
             let encoder = JSONEncoder()
             encoder.dateEncodingStrategy = .millisecondsSince1970
@@ -8497,15 +8476,13 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             return String(data: data, encoding: .utf8) ?? ""
         }
 
-        var params: [String: Any] = [
+        let params: [String: Any] = [
             "aid": appId,
             "ver": "last",
             "version": "v2",
-            "user": userJsonString
+            "user": userJsonString,
+            "usersid": userSid
         ]
-        if let userSid {
-            params["usersid"] = userSid
-        }
         
         hproseDebug("DEBUG: [registerUser] Sending registration request to server")
         hproseDebug("DEBUG: [registerUser] Using target URL: \(targetUrl)")
@@ -8543,11 +8520,17 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 return true
             }
             
+            // The node that registered the account is its root. The follows below are
+            // the new account's first writes, and go there with the session just opened.
+            UserRoutes.shared.setWritableRoute(baseUrl, for: registeredUserId)
+            await UserSessionStore.shared.setSession(userSid, accountID: registeredUserId, node: node)
+
             let alphaIds = Gadget.getAlphaIds()
             Task.detached { [weak self] in
                 await self?.autoFollowDefaultUsersAfterRegistration(
                     registeredUserId: registeredUserId,
                     registeredUserHostId: registeredUserHostId,
+                    rootURL: baseUrl,
                     alphaIds: alphaIds
                 )
             }

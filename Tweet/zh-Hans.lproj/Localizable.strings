@@ -871,3 +871,4 @@
 "This server does not support editing embedded tweets yet." = "此服务器尚不支持编辑嵌入推文。";
 "Enter the password for @%@ to keep posting and messaging on this device. A coming server update will need it." = "请输入 @%@ 的密码，以便继续在此设备上发帖和收发消息。即将到来的服务器更新需要用到它。";
 "Could not open a session on your account’s server. Please try again." = "无法在您账号所在的服务器上建立会话，请重试。";
+"Sign out and sign in again, then retry." = "请退出后重新登录，然后重试。";
