@@ -135,15 +135,31 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         do {
             let selected = try await storageCompatibleClient(client, entry: entry, params: params, ownerID: storageOwnerID)
             let response = await invokeApplication(using: selected, entry: entry, params: params, priority: priority)
+            if response is Error, Self.viewerReads.contains(entry),
+               let viewerID = params["appuserid"] as? String, Self.isRootNode(of: viewerID, selected) {
+                // Look the root's address up again for the retry. Drop it, so that the retry
+                // takes the ordinary route, only when the root cannot be reached: an upload
+                // under way needs it for its session.
+                let viewer = await User.getInstance(mid: viewerID)
+                if (try? await viewer.resolveWritableUrl()) == nil {
+                    await MainActor.run { viewer.writableUrl = nil }
+                }
+            }
             return (response, selected)
         } catch {
             return (error as NSError, client)
         }
     }
 
+    /// The reads of posts. The backend gives a private post only to its author's session.
+    nonisolated private static let viewerReads: Set<String> = [
+        "get_tweet", "refresh_tweet", "get_comments", "get_tweets_by_user", "get_pinned_tweets", "get_user_meta"
+    ]
+
     /// The account an entry acts for, for the entries where the backend checks
     /// that the caller owns it. Mirrors the `requireOwner` calls in TweetBackendApp;
-    /// nil for every other entry.
+    /// nil for every other entry. A read of posts acts for the viewer, who is given
+    /// their own private posts.
     nonisolated private static func ownedAccountID(entry: String, params: [String: Any]) -> String? {
         func field(_ name: String, inJSON key: String) -> String? {
             guard let text = params[key] as? String, let data = text.data(using: .utf8),
@@ -153,6 +169,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             return record[name] as? String
         }
         switch entry {
+        case _ where viewerReads.contains(entry):
+            return params["appuserid"] as? String
         case "update_tweet", "toggle_tweet_privacy", "toggle_pinned_tweet", "delete_comment",
              "toggle_favorite", "retweet_added", "retweet_removed":
             return params["appuserid"] as? String
@@ -9833,7 +9851,7 @@ extension HproseInstance {
         }
         let requestedOwner = requestOwnerID
         let requestFormat = submittedFormat
-        let context = await MainActor.run { () -> (root: String?, format: String?) in
+        let context = await MainActor.run { () -> (ownerID: String?, root: String?, format: String?) in
             let tweet = tweetID.flatMap { Tweet.getInstance(for: $0) }
             var userID = requestedOwner
             if entry == "get_tweet", let parentID = tweet?.parentTweetId {
@@ -9845,7 +9863,17 @@ extension HproseInstance {
             }
             let user = userID.map { User.getInstance(mid: $0) }
             let format = requestFormat ?? tweet?.storageFormat ?? user?.storageFormat
-            return (user?.hostIds?.first, format)
+            return (userID, user?.hostIds?.first, format)
+        }
+        // The signed-in user's own posts are read from their root, the only node their
+        // session counts on, so that their private posts are included.
+        if Self.viewerReads.contains(entry), let ownerID = context.ownerID,
+           ownerID == params["appuserid"] as? String {
+            var rootURL = UserRoutes.shared.writableRoute(for: ownerID)
+            if rootURL == nil { rootURL = try? await User.getInstance(mid: ownerID).resolveWritableUrl() }
+            if let rootURL {
+                return clientPool.getClientByUrl(for: rootURL.absoluteString, timeout: client.timeout)
+            }
         }
         let capabilities = try await storageCapabilities(using: client, params: params)
         let requiredFormat = context.format ?? "database"
