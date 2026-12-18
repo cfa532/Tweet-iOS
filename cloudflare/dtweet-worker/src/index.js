@@ -38,6 +38,8 @@ const ORIGIN = "http://dl.dtweet.com";
 const BROWSER_FALLBACK_ORIGIN = "http://t1.www33.shop";
 const STATIC_ASSETS = new Set([
   "/index_entry.js",
+  "/webapp.js",
+  "/hls.js",
   "/hprose.js",
   "/popper.min.js",
   "/bootstrap.min.js",
