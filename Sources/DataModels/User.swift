@@ -644,6 +644,12 @@ class User: ObservableObject, @MainActor Codable, @MainActor Identifiable, @Main
             return writableUrl
         }
 
+        // A timed upload must be able to cancel its own lookup without
+        // inheriting another caller's wait or shortening that caller's timeout.
+        if UploadTimeout.deadline != nil {
+            return try await performWritableUrlResolution()
+        }
+
         // Coalesce concurrent callers onto a single in-flight Task.
         if let inFlight = resolveWritableUrlTask {
             print("DEBUG: [resolveWritableUrl] Awaiting in-flight resolve Task")

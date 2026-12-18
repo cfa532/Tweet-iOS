@@ -13,6 +13,10 @@ enum HproseTransport {
         let priority: DispatchQoS.QoSClass
     }
 
+    private struct Response: @unchecked Sendable {
+        let value: Any?
+    }
+
     private static let foregroundLock = NSLock()
     nonisolated(unsafe) private static var foregroundCount = 0
 
@@ -51,6 +55,28 @@ enum HproseTransport {
             args: args,
             priority: priority
         )
+
+        if let deadline = UploadTimeout.deadline {
+            // Cancellation stops the upload's wait. Only the blocking call
+            // itself can release its lease on the pooled client.
+            let (responses, continuation) = AsyncStream<Response>.makeStream()
+            DispatchQueue.global(qos: invocation.priority).async {
+                defer {
+                    HproseClientPool.shared.endInvocation(on: invocation.client)
+                    adjustForeground(invocation.priority, by: -1)
+                    continuation.finish()
+                }
+                let remaining = UploadTimeout.remaining(until: deadline)
+                guard remaining > 0 else { return }
+                // Hprose copies these settings into this invocation only.
+                let timeout = min(remaining, invocation.client.timeout)
+                let response = invocation.client.invoke(invocation.method, withArgs: invocation.args,
+                                                        settings: ["timeout": timeout])
+                continuation.yield(Response(value: response))
+            }
+            for await response in responses { return response.value }
+            return nil
+        }
 
         return await withCheckedContinuation { (continuation: CheckedContinuation<Any?, Never>) in
             DispatchQueue.global(qos: invocation.priority).async {

@@ -24,6 +24,68 @@ struct VideoConversionStatus {
     let cid: String?
 }
 
+enum UploadTimeout {
+    // The pool retains a session per (URL, timeout). Use whole-minute size
+    // bands so different file sizes can share clients, including their sums.
+    // Allow one minute per started MiB through 5 MiB. The 100 MiB tier
+    // also covers larger inputs without changing upload eligibility.
+    static func attachment(bytes: Int64?) -> TimeInterval {
+        let mib: Int64 = 1024 * 1024
+        guard let bytes else { return 4 * 60 }
+        switch bytes {
+        case ...(5 * mib):    return max(1, ceil(Double(bytes) / Double(mib))) * 60
+        case ...(20 * mib):   return 6 * 60
+        case ...(50 * mib):   return 8 * 60
+        default:              return 10 * 60
+        }
+    }
+
+    static let json: TimeInterval = 60
+
+    // Inherited by route lookup, session negotiation and every RPC in this
+    // stage. The pool still has a finite set of timeout classes.
+    @TaskLocal static var deadline: ContinuousClock.Instant?
+
+    static func remaining(until limit: ContinuousClock.Instant) -> TimeInterval {
+        let parts = ContinuousClock.now.duration(to: limit).components
+        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
+    }
+
+    // Cancel only this stage, never the queue worker. Await its cleanup so a
+    // late receipt cannot overwrite a newer checkpoint or race manual retry.
+    @MainActor
+    static func run<T: Sendable>(
+        until limit: ContinuousClock.Instant?,
+        operation: @escaping @MainActor @Sendable () async throws -> T
+    ) async throws -> T {
+        try Task.checkCancellation()
+        guard let limit else { return try await operation() }
+        guard ContinuousClock.now < limit else { throw URLError(.timedOut) }
+        let work = Task { @MainActor in
+            try await $deadline.withValue(limit) {
+                try Task.checkCancellation()
+                return try await operation()
+            }
+        }
+        let timer = Task { @MainActor in
+            do { try await Task.sleep(until: limit, clock: .continuous) } catch { return }
+            work.cancel()
+        }
+        defer { timer.cancel() }
+        do {
+            return try await withTaskCancellationHandler {
+                try await work.value
+            } onCancel: {
+                work.cancel()
+            }
+        } catch {
+            try Task.checkCancellation()
+            if ContinuousClock.now >= limit { throw URLError(.timedOut) }
+            throw error
+        }
+    }
+}
+
 /// Main-actor upload coordinator for UI-owned tweet/user models and upload progress state.
 @MainActor
 final class TweetUploadManager {
@@ -172,117 +234,64 @@ final class TweetUploadManager {
             }
             uploadUser = author
         }
+        // Compute budgets once from the staged input, before conversion changes
+        // the size. A file-backed video has empty data and its own saved length.
+        let budgets = saved.itemData.map { item in
+            UploadTimeout.attachment(bytes: item.data.isEmpty ? item.fileSize : Int64(item.data.count))
+        }
+        let postDeadline = saved.type == "tweet"
+            ? ContinuousClock.now.advanced(by: .seconds(budgets.reduce(UploadTimeout.json, +)))
+            : nil
         var pending = saved
         try Task.checkCancellation()
         try await savePendingUpload(pending)
-        // One post resolves its write route once: the first upload resolves hostIds[0]
-        // fresh and later attachments reuse it. Any failed attempt resolves again.
         var writeRouteResolved = false
         for index in pending.itemData.indices {
-            try Task.checkCancellation()
             let item = pending.itemData[index]
-            if item.cid != nil || item.videoJobId != nil { continue }
-            var attachment: MimeiFileType?
-            var jobId: String?
-            // Only media transfers are safe to retry. Publication below is never
-            // automatically repeated after a lost response.
-            for attempt in 0...2 {
+            if item.videoJobId == nil && item.cid != nil { continue }
+            if item.videoJobId != nil && postDeadline == nil { continue }
+            let limit = postDeadline.map { min($0, ContinuousClock.now.advanced(by: .seconds(budgets[index]))) }
+            pending = try await UploadTimeout.run(until: limit) { [self, pending, writeRouteResolved] in
+                var updated = pending
+                if item.videoJobId == nil {
+                    try await transferAttachment(at: index, in: &updated, uploadUser: uploadUser,
+                                                 appId: hproseInstance.appId, reuseRoute: writeRouteResolved)
+                }
+                // A video is unfinished until its job returns the playback CID.
+                // A resumed receipt goes straight to polling, without re-upload.
+                if let limit, updated.itemData[index].videoJobId != nil {
+                    try await waitForVideoJobs(&updated, uploadUser: uploadUser, indices: [index], deadline: limit)
+                }
                 try Task.checkCancellation()
-                do {
-                    let count = pending.itemData.count
-                    let operationID = pending.id
-                    let progress: @Sendable (String, Int) -> Void = { message, percent in
-                        Task { @MainActor in
-                            UploadProgressManager.shared.updateProgress(
-                                stage: .uploadingAttachments, message: message,
-                                progress: 0.05 + 0.7 * (Double(index) + Double(percent) / 100) / Double(count),
-                                operationID: operationID)
-                        }
-                    }
-                    (attachment, jobId) = try await User.$reusesResolvedWritableUrl.withValue(writeRouteResolved) {
-                        if let videoFile = item.videoFile {
-                            return try await HproseInstance.MediaProcessor.processVideo(
-                                inputURL: Self.mediaDirectory(id: operationID).appendingPathComponent(videoFile),
-                                typeIdentifier: item.typeIdentifier, fileName: item.fileName,
-                                referenceId: nil, noResample: item.noResample,
-                                appUser: uploadUser, appId: hproseInstance.appId,
-                                progressCallback: progress)
-                        }
-                        return try await uploadToIPFS(
-                            data: item.data, typeIdentifier: item.typeIdentifier,
-                            fileName: item.fileName, noResample: item.noResample,
-                            uploadUser: uploadUser, progressCallback: progress)
-                    }
-                    guard attachment != nil else { throw uploadError("Failed to upload attachment") }
-                    writeRouteResolved = true
-                    break
-                } catch {
-                    try Task.checkCancellation()
-                    writeRouteResolved = false
-                    print("[Upload] Attachment attempt \(attempt + 1) failed: \(error)")
-                    if attempt == 2 { throw error }
-                    try await Task.sleep(for: .seconds(2 * (attempt + 1)))
-                }
+                if let limit, ContinuousClock.now >= limit { throw URLError(.timedOut) }
+                return updated
             }
-            guard let attachment else { throw uploadError("Failed to upload attachment") }
-            pending.itemData[index] = PendingTweetUpload.ItemData(
-                identifier: item.identifier, typeIdentifier: item.typeIdentifier, data: item.data,
-                videoFile: item.videoFile,
-                fileName: item.fileName, noResample: item.noResample, videoJobId: jobId,
-                cid: attachment.mid, aspectRatio: attachment.aspectRatio,
-                fileSize: attachment.size, mediaType: attachment.type.rawValue,
-                previewMid: attachment.previewMid)
-            if attachment.type == .image {
-                let cacheKey = attachment.mid
-                Task.detached(priority: .utility) {
-                    ImageCacheManager.shared.cacheImageData(item.data, forKey: cacheKey)
-                }
-            }
-            // Keep the server receipt even if cancellation arrived during the transfer.
-            try await savePendingUpload(pending)
-            try Task.checkCancellation()
-            if pending.recipientId == nil && (attachment.type == .video || attachment.type == .hls_video) {
-                // Save the accepted video/HLS job before optional poster work, so
-                // interruption here never loses the resumable video receipt.
-                do {
-                    let posterData = if let videoFile = item.videoFile {
-                        try await HproseInstance.MediaProcessor.makeVideoPoster(
-                            at: Self.mediaDirectory(id: pending.id).appendingPathComponent(videoFile))
-                    } else {
-                        try await HproseInstance.MediaProcessor.makeVideoPoster(from: item.data, fileName: item.fileName)
-                    }
-                    try Task.checkCancellation()
-                    let base = (item.fileName as NSString).deletingPathExtension
-                    let poster = try await HproseInstance.MediaProcessor.uploadRegularFile(
-                        data: posterData, typeIdentifier: "public.jpeg", fileName: "\(base)_poster.jpg",
-                        referenceId: nil, mediaType: .image, appUser: uploadUser,
-                        appId: hproseInstance.appId
-                    )
-                    pending.itemData[index].previewMid = poster.mid
-                } catch {
-                    try Task.checkCancellation()
-                    print("[Upload] Video poster could not be uploaded; keeping the video receipt: \(error)")
-                }
-                if pending.itemData[index].previewMid != nil {
-                    try await savePendingUpload(pending)
-                }
-            }
-            try Task.checkCancellation()
+            writeRouteResolved = true
             UploadProgressManager.shared.updateProgress(
                 stage: .uploadingAttachments,
                 message: NSLocalizedString("Uploading attachments...", comment: "Upload stage"),
                 progress: 0.05 + 0.7 * Double(index + 1) / Double(pending.itemData.count))
         }
 
-        if pending.itemData.contains(where: { $0.videoJobId != nil }) {
-            try await waitForVideoJobs(&pending, uploadUser: uploadUser)
+        // Comments, edits and messages retain their batched video processing.
+        let jobs = pending.itemData.indices.filter { pending.itemData[$0].videoJobId != nil }
+        if !jobs.isEmpty {
+            try await waitForVideoJobs(&pending, uploadUser: uploadUser, indices: jobs,
+                                       deadline: .now.advanced(by: .seconds(jobs.count * 600)))
         }
         try Task.checkCancellation()
-        let uploaded = pending.itemData.compactMap { item -> MediaRecord? in
-            guard let cid = item.cid else { return nil }
-            return MediaRecord(mid: cid, type: MediaType.fromString(item.mediaType ?? "Image"),
-                               size: item.fileSize, fileName: item.fileName, aspectRatio: item.aspectRatio,
-                               previewMid: item.previewMid)
+        let uploaded: [MediaRecord]
+        if pending.type == "tweet" && pending.publicationAttempted {
+            // The node compares attachment timestamps when replaying a request ID.
+            // Rebuilding MediaRecord here would give the same files new timestamps.
+            uploaded = pending.record.attachments ?? []
+        } else {
+            uploaded = pending.itemData.compactMap { item -> MediaRecord? in
+                guard let cid = item.cid else { return nil }
+                return MediaRecord(mid: cid, type: MediaType.fromString(item.mediaType ?? "Image"),
+                                   size: item.fileSize, fileName: item.fileName, aspectRatio: item.aspectRatio,
+                                   previewMid: item.previewMid)
+            }
         }
         guard uploaded.count == pending.itemData.count else { throw uploadError("Failed to upload attachment") }
         let attachments: [MediaRecord]
@@ -356,14 +365,106 @@ final class TweetUploadManager {
             try await quoteResult
             if let commentError { throw commentError }
         } else {
-            guard let posted = try await hproseInstance.uploadTweet(pending.record.makeTweet(),
-                requestId: pending.id.uuidString) else {
-                throw uploadError("Failed to upload tweet")
+            let limit = postDeadline.map { min($0, ContinuousClock.now.advanced(by: .seconds(UploadTimeout.json))) }
+            let posted = try await UploadTimeout.run(until: limit) { [pending] in
+                try await hproseInstance.uploadTweet(pending.record.makeTweet(), requestId: pending.id.uuidString)
             }
+            guard let posted else { throw uploadError("Failed to upload tweet") }
             NotificationCenter.default.post(name: .newTweetCreated, object: nil, userInfo: ["tweet": posted])
         }
         // A confirmed publication wins even when cancellation raced the response.
         try await removePendingUpload(pending)
+    }
+
+    // Only the first attempt can reuse a route resolved by an earlier file.
+    private func transferAttachment(at index: Int, in pending: inout PendingTweetUpload,
+                                    uploadUser: User, appId: String, reuseRoute: Bool) async throws {
+        let item = pending.itemData[index]
+        var attachment: MimeiFileType?
+        var jobId: String?
+        // Only media transfers are safe to retry. Publication is never
+        // automatically repeated after a lost response.
+        for attempt in 0...2 {
+            try Task.checkCancellation()
+            do {
+                let count = pending.itemData.count
+                let operationID = pending.id
+                // Leave the last fifth of each new post's video progress for polling.
+                let transferShare = UploadTimeout.deadline != nil && item.videoFile != nil ? 0.8 : 1.0
+                let progress: @Sendable (String, Int) -> Void = { message, percent in
+                    Task { @MainActor in
+                        UploadProgressManager.shared.updateProgress(
+                            stage: .uploadingAttachments, message: message,
+                            progress: 0.05 + 0.7 * (Double(index) + transferShare * Double(percent) / 100) / Double(count),
+                            operationID: operationID)
+                    }
+                }
+                (attachment, jobId) = try await User.$reusesResolvedWritableUrl.withValue(reuseRoute && attempt == 0) {
+                    if let videoFile = item.videoFile {
+                        return try await HproseInstance.MediaProcessor.processVideo(
+                            inputURL: Self.mediaDirectory(id: operationID).appendingPathComponent(videoFile),
+                            typeIdentifier: item.typeIdentifier, fileName: item.fileName,
+                            referenceId: nil, noResample: item.noResample,
+                            appUser: uploadUser, appId: appId,
+                            progressCallback: progress)
+                    }
+                    return try await uploadToIPFS(
+                        data: item.data, typeIdentifier: item.typeIdentifier,
+                        fileName: item.fileName, noResample: item.noResample,
+                        uploadUser: uploadUser, progressCallback: progress)
+                }
+                guard attachment != nil else { throw uploadError("Failed to upload attachment") }
+                break
+            } catch {
+                try Task.checkCancellation()
+                print("[Upload] Attachment attempt \(attempt + 1) failed: \(error)")
+                if attempt == 2 { throw error }
+                try await Task.sleep(for: .seconds(2 * (attempt + 1)))
+            }
+        }
+        guard let attachment else { throw uploadError("Failed to upload attachment") }
+        pending.itemData[index] = PendingTweetUpload.ItemData(
+            identifier: item.identifier, typeIdentifier: item.typeIdentifier, data: item.data,
+            videoFile: item.videoFile,
+            fileName: item.fileName, noResample: item.noResample, videoJobId: jobId,
+            cid: attachment.mid, aspectRatio: attachment.aspectRatio,
+            fileSize: attachment.size, mediaType: attachment.type.rawValue,
+            previewMid: attachment.previewMid)
+        if attachment.type == .image {
+            let cacheKey = attachment.mid
+            Task.detached(priority: .utility) {
+                ImageCacheManager.shared.cacheImageData(item.data, forKey: cacheKey)
+            }
+        }
+        // Keep the server receipt even if cancellation arrived during the transfer.
+        try await savePendingUpload(pending)
+        try Task.checkCancellation()
+        if pending.recipientId == nil && (attachment.type == .video || attachment.type == .hls_video) {
+            // Save the accepted video/HLS job before optional poster work, so
+            // interruption here never loses the resumable video receipt.
+            do {
+                let posterData = if let videoFile = item.videoFile {
+                    try await HproseInstance.MediaProcessor.makeVideoPoster(
+                        at: Self.mediaDirectory(id: pending.id).appendingPathComponent(videoFile))
+                } else {
+                    try await HproseInstance.MediaProcessor.makeVideoPoster(from: item.data, fileName: item.fileName)
+                }
+                try Task.checkCancellation()
+                let base = (item.fileName as NSString).deletingPathExtension
+                let poster = try await HproseInstance.MediaProcessor.uploadRegularFile(
+                    data: posterData, typeIdentifier: "public.jpeg", fileName: "\(base)_poster.jpg",
+                    referenceId: nil, mediaType: .image, appUser: uploadUser,
+                    appId: appId
+                )
+                pending.itemData[index].previewMid = poster.mid
+            } catch {
+                try Task.checkCancellation()
+                print("[Upload] Video poster could not be uploaded; keeping the video receipt: \(error)")
+            }
+            if pending.itemData[index].previewMid != nil {
+                try await savePendingUpload(pending)
+            }
+        }
     }
 
     /// Updates progress while the server is committing and publishing the write.
@@ -387,16 +488,16 @@ final class TweetUploadManager {
         }
     }
 
-    private func waitForVideoJobs(_ pending: inout PendingTweetUpload, uploadUser: User) async throws {
+    private func waitForVideoJobs(_ pending: inout PendingTweetUpload, uploadUser: User,
+                                  indices jobIndices: [Int], deadline: ContinuousClock.Instant) async throws {
         try Task.checkCancellation()
         let rootURL = try await uploadUser.resolveWritableUrl()
         guard let host = rootURL.host, uploadUser.cloudDrivePort > 0,
               let pollURL = URL(string: "http://\(host):\(uploadUser.cloudDrivePort)") else {
             throw uploadError("Failed to check video status")
         }
-        let jobIndices = pending.itemData.indices.filter { pending.itemData[$0].videoJobId != nil }
         var fractions = Dictionary(uniqueKeysWithValues: jobIndices.map { ($0, 0.0) })
-        for _ in 0..<120 {
+        while ContinuousClock.now < deadline {
             try Task.checkCancellation()
             for index in jobIndices {
                 guard let jobId = pending.itemData[index].videoJobId else { continue }
@@ -422,10 +523,13 @@ final class TweetUploadManager {
                     try await savePendingUpload(pending)
                 }
             }
+            let fraction = fractions.values.reduce(0, +) / Double(jobIndices.count)
+            let progress = UploadTimeout.deadline == nil
+                ? 0.75 + 0.19 * fraction
+                : 0.05 + 0.7 * (Double(jobIndices[0]) + 0.8 + 0.2 * fraction) / Double(pending.itemData.count)
             UploadProgressManager.shared.updateProgress(stage: .uploadingAttachments,
-                message: NSLocalizedString("Processing on server...", comment: "Upload stage"),
-                progress: 0.75 + 0.19 * fractions.values.reduce(0, +) / Double(jobIndices.count))
-            if !pending.itemData.contains(where: { $0.videoJobId != nil }) { return }
+                message: NSLocalizedString("Processing on server...", comment: "Upload stage"), progress: progress)
+            if jobIndices.allSatisfy({ pending.itemData[$0].videoJobId == nil }) { return }
             try await Task.sleep(for: .seconds(5))
         }
         throw uploadError("Video processing timed out")
@@ -564,8 +668,10 @@ extension TweetUploadManager {
         print("DEBUG: Checking video job status at: \(statusURL)")
         
         let config = URLSessionConfiguration.default
-        config.timeoutIntervalForRequest = 30
-        config.timeoutIntervalForResource = 30
+        let timeout = min(30, UploadTimeout.deadline.map { UploadTimeout.remaining(until: $0) } ?? 30)
+        guard timeout > 0 else { return nil }
+        config.timeoutIntervalForRequest = timeout
+        config.timeoutIntervalForResource = timeout
         let session = URLSession(configuration: config)
         
         do {

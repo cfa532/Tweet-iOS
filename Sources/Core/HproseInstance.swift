@@ -6567,25 +6567,32 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             }
             
             // Convert to HLS using FFmpeg with foreground processing (high priority)
-            let conversionResult = await withCheckedContinuation { continuation in
-                VideoConversionService.shared.convertVideoToHLS(
-                    inputURL: originalVideoURL,
-                    outputDirectory: tempDir,
-                    fileSizeBytes: inputSize,
-                    aspectRatio: videoAspectRatio,
-                    singleVariant480p: singleVariant480p,
-                    sourceVideoResolution: sourceVideoResolution,
-                    isNormalized: isNormalized,
-                    progressCallback: { progress in
-                        DispatchQueue.main.async {
-                            progressCallback?(progress.stage, 30 + Int(Double(progress.progress) * 0.3)) // 30-60% for conversion
+            try Task.checkCancellation()
+            let conversionResult = await withTaskCancellationHandler {
+                await withCheckedContinuation { continuation in
+                    VideoConversionService.shared.convertVideoToHLS(
+                        inputURL: originalVideoURL,
+                        outputDirectory: tempDir,
+                        fileSizeBytes: inputSize,
+                        aspectRatio: videoAspectRatio,
+                        singleVariant480p: singleVariant480p,
+                        sourceVideoResolution: sourceVideoResolution,
+                        isNormalized: isNormalized,
+                        progressCallback: { progress in
+                            DispatchQueue.main.async {
+                                progressCallback?(progress.stage, 30 + Int(Double(progress.progress) * 0.3)) // 30-60% for conversion
+                            }
                         }
+                    ) { result in
+                        continuation.resume(returning: result)
                     }
-                ) { result in
-                    continuation.resume(returning: result)
+                    // Conversion runs in its own task. Cover cancellation during startup.
+                    if Task.isCancelled { VideoConversionService.shared.cancelCurrentConversion() }
                 }
+            } onCancel: {
+                VideoConversionService.shared.cancelCurrentConversion()
             }
-            
+
             try Task.checkCancellation()
             guard conversionResult.success,
                   let hlsDirectory = conversionResult.hlsDirectoryURL else {
@@ -6631,7 +6638,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             // Upload compressed HLS to server with retry logic
             var lastError: Error?
             var jobId: String?
-            let maxRetries = 2
+            // New posts already retry the entire attachment within one deadline.
+            let maxRetries = UploadTimeout.deadline == nil ? 2 : 1
             
             for attempt in 1...maxRetries {
                 try Task.checkCancellation()
@@ -7433,8 +7441,10 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let multipartFileSize = (try? FileManager.default.attributesOfItem(atPath: tempMultipartFile.path))?[.size] as? Int64 ?? 0
             request.setValue("\(multipartFileSize)", forHTTPHeaderField: "Content-Length")
             
-            // Match the server upload window; /process-zip now responds after the ZIP upload finishes.
-            request.timeoutInterval = 6 * 60 * 60
+            // A ZIP transfer shares the time left after conversion and compression.
+            let timeout = UploadTimeout.deadline.map { UploadTimeout.remaining(until: $0) } ?? (6 * 60 * 60)
+            guard timeout > 0 else { throw URLError(.timedOut) }
+            request.timeoutInterval = timeout
             
             hproseDebug("DEBUG: [UPLOAD] Sending request to: \(url)")
             hproseDebug("DEBUG: [UPLOAD] Using file-based upload: \(shouldUseFileBasedUpload)")
@@ -7445,8 +7455,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             }
             
             let uploadConfig = URLSessionConfiguration.default
-            uploadConfig.timeoutIntervalForRequest = 6 * 60 * 60
-            uploadConfig.timeoutIntervalForResource = 6 * 60 * 60
+            uploadConfig.timeoutIntervalForRequest = timeout
+            uploadConfig.timeoutIntervalForResource = timeout
             let uploadSession = URLSession(configuration: uploadConfig)
             defer { uploadSession.finishTasksAndInvalidate() }
             let delegate = UploadTransferProgress { fraction in
@@ -7549,7 +7559,8 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             
             // Retry logic: a retry clears writableUrl, so it always resolves the host again.
             var lastError: Error?
-            let maxRetries = 2
+            // New posts already retry the entire attachment within one deadline.
+            let maxRetries = UploadTimeout.deadline == nil ? 2 : 1
             
             for attempt in 1...maxRetries {
                 try Task.checkCancellation()
@@ -7558,25 +7569,20 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     let writableUrl = try await appUser.resolveWritableUrl()
                     hproseDebug("DEBUG: [uploadRegularFile] Attempt \(attempt)/\(maxRetries) - Using writableUrl: \(writableUrl.absoluteString)")
                     
-                    guard let uploadClient = await MainActor.run(body: { appUser.writableClient(timeout: 240) }) else {
-                        throw NSError(domain: "MediaProcessor", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Upload client not available", comment: "Upload error")])
-                    }
-                    
-                    // Try to upload with current writableUrl
                     let media = try await performUpload(
                         fileURL: fileURL,
                         fileName: fileName,
                         referenceId: referenceId,
                         mediaType: mediaType,
                         imageData: imageData,
-                        uploadClient: uploadClient,
+                        writableURL: writableUrl,
                         appId: appId,
                         progressCallback: progressCallback
                     )
                     guard mediaType == .image, let imageData else { return media }
                     return await attachingPreview(
                         to: media, imageData: imageData, fileName: fileName, referenceId: referenceId,
-                        uploadClient: uploadClient, appId: appId
+                        writableURL: writableUrl, appId: appId
                     )
                     
                 } catch let error as NSError {
@@ -7605,18 +7611,23 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             throw lastError ?? NSError(domain: "MediaProcessor", code: -1, userInfo: [NSLocalizedDescriptionKey: "Upload failed"])
         }
         
-        /// Performs the actual upload with the given client
+        /// Keep chunks and finalization on the same resolved root.
         private static func performUpload(
             fileURL tempURL: URL,
             fileName: String?,
             referenceId: String?,
             mediaType: MediaType,
             imageData: Data?,
-            uploadClient: HproseClient,
+            writableURL: URL,
             appId: String,
             progressCallback: (@Sendable (String, Int) -> Void)? = nil
         ) async throws -> MimeiFileType {
             let totalBytes = (try FileManager.default.attributesOfItem(atPath: tempURL.path)[.size] as? Int64) ?? 0
+            // A chunk should never wait longer than the file it belongs to.
+            // Keep the existing four-minute ceiling for large files.
+            let fileTimeout = UploadTimeout.attachment(bytes: totalBytes)
+            let uploadClient = HproseClientPool.shared.getClientByUrl(
+                for: writableURL.absoluteString, timeout: min(240, fileTimeout))
             
             var offset: Int64 = 0
             let chunkSize = 1024 * 1024 // 1MB chunks
@@ -7686,8 +7697,10 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             }
             hproseDebug("Uploaded \(chunkCount) chunks, finalizing...")
             
+            let finalClient = HproseClientPool.shared.getClientByUrl(
+                for: writableURL.absoluteString, timeout: fileTimeout)
             let rawFinalResponse = await HproseTransport.invokeRunMApp(
-                using: uploadClient,
+                using: finalClient,
                 entry: "upload_ipfs",
                 params: request
             )
@@ -7793,7 +7806,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             imageData: Data,
             fileName: String?,
             referenceId: String?,
-            uploadClient: HproseClient,
+            writableURL: URL,
             appId: String
         ) async -> MimeiFileType {
             guard let previewData = makeImagePreview(from: imageData) else { return media }
@@ -7808,7 +7821,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                     referenceId: referenceId,
                     mediaType: .image,
                     imageData: previewData,
-                    uploadClient: uploadClient,
+                    writableURL: writableURL,
                     appId: appId
                 )
                 hproseDebug("🖼️ [IMAGE PREVIEW] \(imageData.count / 1024)KB original -> \(previewData.count / 1024)KB preview \(preview.mid)")
@@ -7889,58 +7902,22 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             
         }
         
-        /// Upload chunk for regular files (no retry)
-        private struct UploadChunkResponse: @unchecked Sendable {
-            let value: Any
-        }
-
-        private struct UploadChunkInvocation: @unchecked Sendable {
-            let uploadClient: HproseClient
-            let request: [String: Any]
-            let data: NSData
-            let chunkNumber: Int
-        }
-
+        // The transport applies the remaining attachment deadline to the
+        // invocation. A second timer here cannot cancel the blocking RPC.
         private static func uploadChunk(
             uploadClient: HproseClient,
             request: [String: Any],
             data: NSData,
             chunkNumber: Int
         ) async throws -> Any {
-            // Keep this safety timeout slightly above the Hprose client timeout so
-            // the blocking invoke normally returns first and does not leave work behind.
-            let invocation = UploadChunkInvocation(
-                uploadClient: uploadClient,
-                request: request,
-                data: data,
-                chunkNumber: chunkNumber
+            let raw = await HproseTransport.invoke(
+                "runMApp", using: uploadClient, args: ["upload_ipfs", request, [data]]
             )
-            return try await withThrowingTaskGroup(of: UploadChunkResponse.self) { group in
-                group.addTask { [invocation] in
-                    let rawResponse = await HproseTransport.invoke(
-                        "runMApp",
-                        using: invocation.uploadClient,
-                        args: ["upload_ipfs", invocation.request, [invocation.data]]
-                    )
-                    guard rawResponse != nil else {
-                        throw uploadTimeoutError("Upload timed out on chunk \(invocation.chunkNumber)")
-                    }
-                    guard let response = try HproseInstance.unwrapV2Response(rawResponse) else {
-                        throw uploadTimeoutError("Upload returned no response on chunk \(invocation.chunkNumber)")
-                    }
-                    return UploadChunkResponse(value: response as Any)
-                }
-                
-                group.addTask {
-                    try await Task.sleep(nanoseconds: 270_000_000_000) // 270 seconds
-                    throw uploadTimeoutError("Upload timeout - chunk \(chunkNumber) took too long")
-                }
-                
-                // Return the first result (either success or timeout)
-                let result = try await group.next()!
-                group.cancelAll()
-                return result.value
+            guard let raw else { throw uploadTimeoutError("Upload timed out on chunk \(chunkNumber)") }
+            guard let response = try HproseInstance.unwrapV2Response(raw) else {
+                throw uploadTimeoutError("Upload returned no response on chunk \(chunkNumber)")
             }
+            return response
         }
 
         private static func uploadTimeoutError(_ message: String) -> NSError {
@@ -8079,7 +8056,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         // only media/attachment upload is safe to retry unconditionally.
         // Create a clean upload payload with only allowed fields (excluding nil values).
         // Phase A (demotion prep): the whole payload is @MainActor Tweet state — build it on the main actor.
-        let (tweetJSON, tweetAuthorId, logContent, logAttachCount, originalTweetId, originalAuthorHostId) = try await MainActor.run {
+        let (tweetJSON, tweetAuthorId, logContent, attachments, originalTweetId, originalAuthorHostId) = try await MainActor.run {
         var uploadPayload: [String: Any] = [
             "mid": tweet.mid,
             "authorId": tweet.authorId,
@@ -8105,8 +8082,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         if let parentTweetId = tweet.parentTweetId {
             uploadPayload["parentTweetId"] = parentTweetId
         }
-        if let attachments = tweet.attachments, !attachments.isEmpty {
-            uploadPayload["attachments"] = attachments.map { MediaRecord(media: $0).uploadPayload }
+        let attachments = tweet.attachments?.map(MediaRecord.init(media:)) ?? []
+        if !attachments.isEmpty {
+            uploadPayload["attachments"] = attachments.map(\.uploadPayload)
         }
         if let isPrivate = tweet.isPrivate {
             uploadPayload["isPrivate"] = isPrivate
@@ -8119,7 +8097,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         let jsonData = try JSONSerialization.data(withJSONObject: uploadPayload, options: [])
         let json = String(data: jsonData, encoding: .utf8) ?? ""
         let originalAuthorHostId = tweet.originalAuthorId.flatMap { User.getInstance(mid: $0).hostIds?.first }
-        return (json, tweet.authorId, tweet.content ?? "nil", tweet.attachments?.count ?? 0, tweet.originalTweetId, originalAuthorHostId)
+        return (json, tweet.authorId, tweet.content ?? "nil", attachments, tweet.originalTweetId, originalAuthorHostId)
         }
 
         // Capture appUser properties on main thread to avoid publishing warnings
@@ -8130,8 +8108,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         // account, so it goes to the writable route: hostid no longer makes the
         // backend route the call, and a post arriving anywhere else is refused.
         _ = try await self.appUser.resolveWritableUrl()
-        // Media references and the author's feed are committed before add_tweet returns.
-        let timeout: TimeInterval = logAttachCount > 0 || originalTweetId != nil ? 180 : 45
+        // A queued new post shares its JSON deadline with route lookup
+        // and authentication. Standalone retweets keep their existing window.
+        let timeout: TimeInterval = originalTweetId != nil && UploadTimeout.deadline == nil ? 180 : UploadTimeout.json
         guard let client = await MainActor.run(body: { self.appUser.writableClient(timeout: timeout) }) else {
             throw NSError(domain: "HproseClient", code: -1, userInfo: [NSLocalizedDescriptionKey: NSLocalizedString("Upload client not available", comment: "Upload error")])
         }
@@ -8150,7 +8129,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             params["originalauthorhostid"] = originalAuthorHostId
         }
 
-        hproseDebug("DEBUG: [uploadTweet] Tweet authorId: \(tweetAuthorId), content: \(logContent), attachments count: \(logAttachCount)")
+        hproseDebug("DEBUG: [uploadTweet] Tweet authorId: \(tweetAuthorId), content: \(logContent), attachments count: \(attachments.count), timeout: \(timeout)s")
         
         let entry = quotedCommentId == nil ? "add_tweet" : "retweet_comment"
         let rawResponse = await invokeRunMApp(using: client, entry: entry, params: params)
@@ -8373,39 +8352,37 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
         return result
     }
 
-    /// Follows the configured default users as a newly registered account.
-    ///
-    /// `rootURL` is where the account was just registered. It is used as it is: the
-    /// new account's session belongs to that address, and looking the user up again
-    /// races MiMei publication, because the account can be committed successfully
-    /// before provider discovery can find it.
+    /// Resolve admin in this app on the node that just issued the session.
+    /// The follower's root resolves the target host, even before the new
+    /// account is discoverable by other nodes.
     private func autoFollowDefaultUsersAfterRegistration(
         registeredUserId: MimeiId,
         registeredUserHostId: String,
-        rootURL: URL,
-        alphaIds: [MimeiId]
+        rootURL: URL
     ) async {
         let client = clientPool.getClientByUrl(for: rootURL.absoluteString, timeout: 60)
+        var targets = Gadget.getAlphaIds()
+        do {
+            let raw = await invokeRunMApp(using: client, entry: "get_userid", params: [
+                "aid": appId, "ver": "last", "version": "v2", "username": "admin"
+            ])
+            if let admin = try Self.unwrapV2Response(raw) as? String, !admin.isEmpty {
+                targets.insert(admin, at: 0)
+            } else {
+                hproseWarning("[registerUser] No ID returned for @admin")
+            }
+        } catch {
+            hproseWarning("[registerUser] Could not resolve @admin: \(error.localizedDescription)")
+        }
 
-        for alphaId in alphaIds {
+        var seen: Set<MimeiId> = [registeredUserId]
+        for target in targets where !target.isEmpty && seen.insert(target).inserted {
             do {
-                hproseDebug("DEBUG: [registerUser:background] Checking if alphaId user exists: \(alphaId)")
-                guard let targetUser = try await fetchUser(alphaId, forceRefresh: false) else {
-                    hproseWarning("DEBUG: [registerUser:background] AlphaId user \(alphaId) not found, skipping auto-follow")
-                    continue
-                }
-                guard let targetHostId = await MainActor.run(body: { targetUser.hostIds?.first }),
-                      !targetHostId.isEmpty else {
-                    hproseWarning("DEBUG: [registerUser:background] AlphaId user \(alphaId) has no root host, skipping auto-follow")
-                    continue
-                }
-
                 let params: [String: Any] = [
                     "aid": appId,
                     "ver": "last",
                     "version": "v2",
-                    "followingid": alphaId,
-                    "followingid_hostid": targetHostId,
+                    "followingid": target,
                     "isfollowing": Self.rpcBool(true),
                     "userid": registeredUserId,
                     "userid_hostid": registeredUserHostId,
@@ -8419,13 +8396,13 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                 let isFollowing = Self.asStringKeyedDictionary(unwrappedResponse)?["isFollowing"] as? Bool
                     ?? unwrappedResponse as? Bool
                 guard isFollowing == true else {
-                    hproseWarning("DEBUG: [registerUser:background] Unexpected auto-follow result for \(alphaId): \(String(describing: unwrappedResponse))")
+                    hproseWarning("[registerUser] Unexpected auto-follow result for \(target): \(String(describing: unwrappedResponse))")
                     continue
                 }
-                hproseDebug("DEBUG: [registerUser:background] Followed alphaId user: \(alphaId)")
+                hproseDebug("[registerUser] Followed user: \(target)")
             } catch {
                 let nsError = error as NSError
-                hproseError("DEBUG: [registerUser:background] Failed to follow alphaId \(alphaId): domain: \(nsError.domain), code: \(nsError.code), description: \(error.localizedDescription)")
+                hproseError("[registerUser] Failed to follow \(target): domain: \(nsError.domain), code: \(nsError.code), description: \(error.localizedDescription)")
             }
         }
     }
@@ -8543,18 +8520,13 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             UserRoutes.shared.setWritableRoute(baseUrl, for: registeredUserId)
             await UserSessionStore.shared.setSession(userSid, accountID: registeredUserId, node: node)
 
-            let alphaIds = Gadget.getAlphaIds()
-            Task.detached { [weak self] in
-                await self?.autoFollowDefaultUsersAfterRegistration(
-                    registeredUserId: registeredUserId,
-                    registeredUserHostId: registeredUserHostId,
-                    rootURL: baseUrl,
-                    alphaIds: alphaIds
-                )
-            }
-            
-            // Return success immediately without waiting for auto-follow to complete
-            hproseDebug("DEBUG: [registerUser] Returning success immediately, auto-follow running in background")
+            // Finish before the first login can load an empty following list.
+            // The account was already created even if a follow fails.
+            await autoFollowDefaultUsersAfterRegistration(
+                registeredUserId: registeredUserId,
+                registeredUserHostId: registeredUserHostId,
+                rootURL: baseUrl
+            )
             return true
         } else {
             let message = response["message"] as? String ?? response["reason"] as? String ?? NSLocalizedString("Unknown registration error.", comment: "Unknown registration error")
