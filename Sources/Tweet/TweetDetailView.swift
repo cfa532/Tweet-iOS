@@ -10,10 +10,8 @@ import UIKit
 ///
 /// Two tiers, mirroring Android: an in-process dictionary for same-session reopens, and
 /// Core Data underneath so a cold start serves comments from disk instead of spinning on
-/// the network. The durable rows are bucketed under the parent's mid, exactly as
-/// Android's `TweetCacheManager.saveCommentsByParent` does, which also means they expire
-/// with every other cached tweet in `deleteExpiredTweets()` rather than needing a purge
-/// of their own.
+/// the network. Rows are bucketed under the parent's mid and share the tweet
+/// cache's size limit.
 @MainActor
 final class TweetDetailCommentsCache {
     static let shared = TweetDetailCommentsCache()

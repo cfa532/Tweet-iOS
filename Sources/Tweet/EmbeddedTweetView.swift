@@ -36,9 +36,6 @@ struct EmbeddedTweetView: View, @MainActor Equatable {
         .onAppear {
             isVisible = true
             tweet.isVisible = true
-            
-            // Mark tweet as accessed for cache management
-            TweetCacheManager.shared.markTweetAccessed(tweet.mid)
         }
         .onDisappear {
             isVisible = false

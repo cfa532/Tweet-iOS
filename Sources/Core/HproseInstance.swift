@@ -887,9 +887,6 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             // Don't throw here, allow the app to continue with default settings
         }
         
-        // Step 5: Clean up expired tweets
-        TweetCacheManager.shared.deleteExpiredTweets()
-        
         isAppInitializing = false
     }
     

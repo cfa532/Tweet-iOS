@@ -63,8 +63,8 @@ class MemoryWarningManager: ObservableObject {
         // Release 20% of image caches
         ImageCacheManager.shared.releasePartialCache(percentage: 20)
         
-        // Release 20% of tweet caches
-        TweetCacheManager.shared.releasePartialCache(percentage: 20)
+        // Release unused in-memory tweets while preserving the offline feed.
+        TweetCacheManager.shared.clearMemoryCache()
         
         print("DEBUG: [MemoryWarningManager] Memory cache release completed")
     }
@@ -77,7 +77,7 @@ class MemoryWarningManager: ObservableObject {
         // SKIP video cache clearing - would break existing players during upload
         // Release image and tweet caches only
         ImageCacheManager.shared.releasePartialCache(percentage: 30)
-        TweetCacheManager.shared.releasePartialCache(percentage: 30)
+        TweetCacheManager.shared.clearMemoryCache()
         ChatCacheManager.shared.clearMemoryCache()
         
         print("DEBUG: [MemoryWarningManager] Non-video cache release completed (video players preserved)")

@@ -17,7 +17,7 @@
 //  One list is warmed at a time: the one the user most recently opened. Each list keeps
 //  its own cursor for the session, so returning to a list resumes where its read-ahead
 //  stopped. Read-ahead runs until the backend returns a short page. Cache size is
-//  bounded by TweetCacheManager's own row cap and 30-day expiry, not by anything here.
+//  bounded by TweetCacheManager's row cap after new rows are saved.
 //
 
 import Foundation

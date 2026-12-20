@@ -329,7 +329,7 @@ final class MemoryCapManager: @unchecked Sendable {
         // SKIP video cache clearing - would break existing players during upload
         // Only clean non-video caches
         ImageCacheManager.shared.cleanupOldCache()
-        TweetCacheManager.shared.releasePartialCache(percentage: 20)
+        TweetCacheManager.shared.clearMemoryCache()
         ChatCacheManager.shared.clearMemoryCache()
         
         print("ℹ️ [MemoryCapManager] Light cleanup completed - video players preserved during upload")

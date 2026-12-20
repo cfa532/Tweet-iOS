@@ -818,9 +818,10 @@ if showOfflineIndicator && !networkMonitor.hasAnyConnection {
 ### Cache Settings
 
 ```swift
-// TweetCacheManager
-private let maxCacheAge: TimeInterval = 7 * 24 * 60 * 60 // 7 days
-private let maxCacheSize: Int = 1000 // Maximum tweets
+// TweetCacheManager counts each (tweet ID, cache key) pair as one row.
+// After a new row is saved, trim the oldest excess rows by cache time.
+// Private tweets, bookmark rows and favorite rows are exempt. Rows do not expire.
+private let maxCacheSize = 20_000
 
 // SharedAssetCache
 private let maxCacheSize = 20 // Maximum assets

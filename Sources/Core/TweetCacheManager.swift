@@ -34,19 +34,8 @@ final class TweetCacheManager: @unchecked Sendable {
     }
 
     private let coreDataManager = CoreDataManager.shared
-    // 30 days, matching Android's TweetCacheManager.CACHE_EXPIRATION_TIME. Comment lists
-    // are cached as tweets bucketed under their parent's mid, so they expire on this clock
-    // too — keeping both clients' cached content on the same lifetime.
-    private let maxCacheAge: TimeInterval = 30 * 24 * 60 * 60
-    private let maxCacheSize: Int = 5000 // Maximum number of tweets to cache
-    private nonisolated(unsafe) var cleanupTimer: Timer?
-    
-    // Track last access time for tweets (in memory, persisted to UserDefaults).
-    // TweetCacheManager is @unchecked Sendable; all access to this dict goes through
-    // locked helpers so a future off-main caller can't race the dict.
-    private var tweetAccessTimes: [String: Date] = [:]
-    private let accessTimesLock = NSLock()
-    private let accessTimesKey = "TweetAccessTimes"
+    private let maxCacheSize = 20_000 // One row per (tweet ID, cache key).
+    private var trimScheduled = false // Accessed only on the cache context queue.
 
     // saveUser persists on the Core Data queue. Keep the accepted write time in
     // memory as well so a burst of callers cannot observe the old Core Data
@@ -62,35 +51,6 @@ final class TweetCacheManager: @unchecked Sendable {
     @MainActor
     private func isBlockedByDeletion(_ tweet: Tweet) -> Bool {
         isBlockedByDeletion(TweetRecord(tweet: tweet))
-    }
-
-    private func lockedAccessTime(for id: String) -> Date? {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        return tweetAccessTimes[id]
-    }
-    private func lockedSetAccessTime(_ date: Date, for id: String) {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        tweetAccessTimes[id] = date
-    }
-    private func lockedAccessCount() -> Int {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        return tweetAccessTimes.count
-    }
-    private func lockedRemoveAccessTime(for id: String) {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        tweetAccessTimes.removeValue(forKey: id)
-    }
-    private func lockedClearAccessTimes() {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        tweetAccessTimes.removeAll()
-    }
-    private func lockedSnapshotAccessTimes() -> [String: Date] {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        return tweetAccessTimes
-    }
-    private func lockedSetAccessTimes(_ times: [String: Date]) {
-        accessTimesLock.lock(); defer { accessTimesLock.unlock() }
-        tweetAccessTimes = times
     }
 
     private func lockedUserCacheWriteTime(for id: String) -> Date? {
@@ -114,12 +74,6 @@ final class TweetCacheManager: @unchecked Sendable {
     }
 
     private init() {
-        // Load access times from UserDefaults
-        loadAccessTimes()
-        
-        // Set up periodic cleanup
-        setupPeriodicCleanup()
-
         wipeCachedCommentListsOnce()
     }
 
@@ -160,73 +114,19 @@ final class TweetCacheManager: @unchecked Sendable {
         }
     }
 
-    deinit {
-        cleanupTimer?.invalidate()
-        NotificationCenter.default.removeObserver(self)
-    }
-    
-    private func setupPeriodicCleanup() {
-        // Clean up every hour
-        cleanupTimer = Timer.scheduledTimer(withTimeInterval: 3600, repeats: true) { [weak self] _ in
-            self?.performPeriodicCleanup()
-        }
-    }
-    
-    // Load access times from UserDefaults
-    private func loadAccessTimes() {
-        if let data = UserDefaults.standard.data(forKey: accessTimesKey),
-           let times = try? JSONDecoder().decode([String: Date].self, from: data) {
-            lockedSetAccessTimes(times)
-            print("DEBUG: [TweetCacheManager] Loaded \(times.count) tweet access times")
-        }
-    }
-    
-    // Save access times to UserDefaults
-    private func saveAccessTimes() {
-        if let data = try? JSONEncoder().encode(lockedSnapshotAccessTimes()) {
-            UserDefaults.standard.set(data, forKey: accessTimesKey)
-        }
-    }
-    
-    // Mark tweet as accessed (called when tweet is viewed)
-    func markTweetAccessed(_ tweetId: String) {
-        lockedSetAccessTime(Date(), for: tweetId)
-        // Save periodically, not on every access (performance)
-        if lockedAccessCount() % 20 == 0 {
-            saveAccessTimes()
-        }
-    }
-    
-    private func performPeriodicCleanup() {
-        // perform (not performAndWait): the hourly timer fires on the main run loop and
-        // cleanup has no completion dependency, so don't block main on the CoreData queue.
+    /// Queue one trim behind the writes already waiting for this page. Only a
+    /// successfully saved new row can schedule eviction on the cache context.
+    private func scheduleCacheTrim() {
+        guard !trimScheduled else { return }
+        trimScheduled = true
         context.perform { [self] in
-            // Delete expired tweets (30 days old, excluding private tweets)
-            deleteExpiredTweets()
-            
-            // Save access times after cleanup
-            saveAccessTimes()
-            
+            trimScheduled = false
             trimCacheToSizeLimit()
         }
     }
 
-    /// Enforce `maxCacheSize` by dropping the least recently cached rows.
-    ///
-    /// This previously set `fetchLimit = maxCacheSize` and then tested
-    /// `count > maxCacheSize`, which the limit itself made impossible — the cap had
-    /// never deleted a single row, leaving the 30-day expiry as the only bound on cache
-    /// growth. Counting first and fetching only the excess also avoids faulting in every
-    /// cached tweet, blob included, just to trim a handful off the end.
-    ///
-    /// Permanence follows the same rule as `deleteExpiredTweets`: private tweets and
-    /// rows belonging to a bookmark or favorite list are never trimmed, so the cache can
-    /// legitimately sit above the cap.
-    ///
-    /// Rows only — no media is deleted here. A row is one (tweet, cache key) pair and a
-    /// tweet usually has several, so a trimmed row is no evidence its media is unused.
-    /// Video and image caches are reclaimed on their own schedules by
-    /// DiskCacheCleanupManager and ImageCacheManager.
+    /// Evict the least recently cached rows. Media has its own cleanup schedule
+    /// because another list or tweet can still reference the same attachment.
     private func trimCacheToSizeLimit() {
         let totalRequest: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
         let total = (try? context.count(for: totalRequest)) ?? 0
@@ -234,39 +134,46 @@ final class TweetCacheManager: @unchecked Sendable {
 
         let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
         request.sortDescriptors = [NSSortDescriptor(key: "timeCached", ascending: true)]
-        request.fetchLimit = total - maxCacheSize
-        guard let candidates = try? context.fetch(request), !candidates.isEmpty else { return }
+        let excess = total - maxCacheSize
+        request.fetchLimit = max(64, excess)
 
-        var deletedTweetIds: Set<String> = []
-        for cdTweet in candidates {
-            guard let tweetId = cdTweet.tid,
-                  let record = try? decodeTweetRecord(from: cdTweet) else { continue }
-
-            let isBookmarkOrFavorite = cdTweet.uid?.hasPrefix("bookmark_list_") == true
-                || cdTweet.uid?.hasPrefix("favorite_list_") == true
-            if record.isPrivate == true || isBookmarkOrFavorite { continue }
-
-            context.delete(cdTweet)
-            deletedTweetIds.insert(tweetId)
+        // Private posts can precede the oldest removable row. Page past them
+        // without changing the fetch offsets until the selection is complete.
+        var rowsToRemove: [CDTweet] = []
+        while rowsToRemove.count < excess {
+            guard let rows = try? context.fetch(request) else { return }
+            for row in rows {
+                guard row.uid?.hasPrefix("bookmark_list_") != true,
+                      row.uid?.hasPrefix("favorite_list_") != true,
+                      let record = try? decodeTweetRecord(from: row),
+                      record.isPrivate != true else { continue }
+                rowsToRemove.append(row)
+                if rowsToRemove.count == excess { break }
+            }
+            if rows.count < request.fetchLimit { break }
+            request.fetchOffset += rows.count
         }
 
-        guard !deletedTweetIds.isEmpty else { return }
-        try? context.save()
+        guard !rowsToRemove.isEmpty else { return }
+        let deletedTweetIds = Set(rowsToRemove.compactMap(\.tid))
+        for row in rowsToRemove { context.delete(row) }
+        do {
+            try context.save()
+        } catch {
+            context.rollback()
+            print("ERROR: [TweetCacheManager] Cache trim failed: \(error)")
+            return
+        }
 
-        // Access times and measured heights are keyed by tweet, not by row, so they may
-        // only be dropped once a tweet's last row is gone.
+        // Measured heights belong to a tweet and survive until its last row is gone.
         let survivorRequest: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
         survivorRequest.predicate = NSPredicate(format: "tid IN %@", deletedTweetIds)
-        let survivingIds = Set(((try? context.fetch(survivorRequest)) ?? []).compactMap { $0.tid })
-        let fullyRemovedIds = deletedTweetIds.subtracting(survivingIds)
+        guard let survivors = try? context.fetch(survivorRequest) else { return }
+        let fullyRemovedIds = deletedTweetIds.subtracting(survivors.compactMap(\.tid))
 
-        print("DEBUG: [TweetCacheManager] Trimmed \(deletedTweetIds.count) cached row(s) over the \(maxCacheSize) cap (\(total) before)")
+        print("DEBUG: [TweetCacheManager] Trimmed \(rowsToRemove.count) cached row(s) over the \(maxCacheSize) cap (\(total) before)")
 
         guard !fullyRemovedIds.isEmpty else { return }
-        for tweetId in fullyRemovedIds {
-            lockedRemoveAccessTime(for: tweetId)
-        }
-        saveAccessTimes()
         Task { @MainActor in
             for tweetId in fullyRemovedIds {
                 self.clearHeightCache(for: tweetId)
@@ -352,10 +259,9 @@ final class TweetCacheManager: @unchecked Sendable {
         return ids
     }
 
-    /// Deletes the cached media of an expired post, except media a permanent post also
-    /// uses: the same post is often cached both in a feed row and on a bookmark list.
-    private func deleteMediaForTweetRecord(_ tweet: TweetRecord, keeping permanent: Set<String> = []) {
-        let mediaIds = (tweet.attachments?.map(\.mid) ?? []).filter { !permanent.contains($0) }
+    /// Manual cache clearing includes media belonging to protected posts.
+    private func deleteMediaForTweetRecord(_ tweet: TweetRecord) {
+        let mediaIds = tweet.attachments?.map(\.mid) ?? []
         guard !mediaIds.isEmpty else { return }
 
         print("DEBUG: [TweetCacheManager] Deleting \(mediaIds.count) media files for tweet \(tweet.mid)")
@@ -406,10 +312,7 @@ final class TweetCacheManager: @unchecked Sendable {
             }
         }
 
-        // Clear access times
-        lockedClearAccessTimes()
-        saveAccessTimes()
-        print("DEBUG: [TweetCacheManager] Access times cleared")
+        UserDefaults.standard.removeObject(forKey: "TweetAccessTimes") // Legacy expiry data
         TweetHeightCache.shared.clearAll()
         clearAllCachedPinnedTweetIds()
 
@@ -823,11 +726,10 @@ extension TweetCacheManager {
             // out of another list's cache.
             let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
             request.predicate = NSPredicate(format: "tid == %@", tweetId)
-            let existingRows = (try? self.context.fetch(request)) ?? []
-            let cdTweet = existingRows.first { $0.uid == userId } ?? CDTweet(context: self.context)
-
-            let rowAlreadyExists = existingRows.contains { $0.objectID == cdTweet.objectID }
-            let rowsToUpdate = rowAlreadyExists ? existingRows : existingRows + [cdTweet]
+            guard let existingRows = try? self.context.fetch(request) else { return }
+            let existingRow = existingRows.first { $0.uid == userId }
+            let cdTweet = existingRow ?? CDTweet(context: self.context)
+            let rowsToUpdate = existingRow == nil ? existingRows + [cdTweet] : existingRows
             if rowsToUpdate.contains(where: { $0.tweetData != nil && $0.tweetData != tweetData }) {
                 Task { @MainActor in
                     self.clearHeightCache(for: tweetId)
@@ -846,8 +748,14 @@ extension TweetCacheManager {
             // Use provided timeCached, or current time if not provided
             // For bookmarks/favorites, timeCached should be set to preserve server order
             cdTweet.timeCached = timeCached ?? Date()
-            
-            try? self.context.save()
+
+            do {
+                try self.context.save()
+                if existingRow == nil { self.scheduleCacheTrim() }
+            } catch {
+                self.context.rollback()
+                print("ERROR: [TweetCacheManager] Failed to cache tweet \(tweetId): \(error)")
+            }
         }
     }
 
@@ -859,69 +767,6 @@ extension TweetCacheManager {
         saveTweet(tweet, userId: Self.mainFeedCacheKey(appUserId: appUserId))
     }
 
-    func deleteExpiredTweets() {
-        // Fire-and-forget on the background context queue (perform, not performAndWait):
-        // this iterates and decodes every cached tweet, which stalled startup when run
-        // synchronously on the @MainActor caller. Cleanup has no completion dependency.
-        context.perform { [self] in
-            let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
-            let expirationDate = Date().addingTimeInterval(-maxCacheAge)
-            
-            if let allCachedTweets = try? context.fetch(request) {
-                var deletedCount = 0
-                var preservedPrivateCount = 0
-                let permanentMedia = permanentMediaIDsOnContextQueue()
-                
-                for cdTweet in allCachedTweets {
-                    guard let tweetId = cdTweet.tid else { continue }
-                    
-                    // Decode tweet to check if it's private
-                    guard let tweet = try? decodeTweetRecord(from: cdTweet) else { continue }
-                    
-                    // NEVER auto-delete: private tweets OR bookmarks/favorites
-                    let isPrivate = tweet.isPrivate == true
-                    let isBookmarkOrFavorite = cdTweet.uid?.hasPrefix("bookmark_list_") == true || 
-                                               cdTweet.uid?.hasPrefix("favorite_list_") == true
-                    
-                    if isPrivate || isBookmarkOrFavorite {
-                        if isPrivate {
-                            preservedPrivateCount += 1
-                        }
-                        print("💾 [TweetCacheManager] Preserving permanent tweet: \(tweetId) (private: \(isPrivate), bookmarked: \(isBookmarkOrFavorite))")
-                        continue
-                    }
-                    
-                    // Check last access time (if available), otherwise fall back to timeCached
-                    let lastAccess = lockedAccessTime(for: tweetId) ?? (cdTweet.timeCached ?? Date.distantPast)
-                    
-                    if lastAccess < expirationDate {
-                        // Tweet hasn't been accessed in 30 days - delete it and its media
-                        print("DEBUG: [TweetCacheManager] Deleting expired tweet: \(tweetId) (last access: \(lastAccess))")
-                        
-                        // Delete associated media files
-                        deleteMediaForTweetRecord(tweet, keeping: permanentMedia)
-                        
-                        // Remove from access times
-                        lockedRemoveAccessTime(for: tweetId)
-                        Task { @MainActor in
-                            self.clearHeightCache(for: tweetId)
-                        }
-                        
-                        // Delete tweet from CoreData
-                        context.delete(cdTweet)
-                        deletedCount += 1
-                    }
-                }
-                
-                if deletedCount > 0 {
-                    try? context.save()
-                    saveAccessTimes()
-                    print("DEBUG: [TweetCacheManager] Deleted \(deletedCount) expired tweets, preserved \(preservedPrivateCount) private tweets")
-                }
-            }
-        }
-    }
-    
     func deleteTweetsWithInvalidTimestamps() {
         context.performAndWait {
             let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
@@ -1015,8 +860,6 @@ extension TweetCacheManager {
                 for cdTweet in cdTweets {
                     // Decode tweet to check authorId
                     if let tweet = try? decodeTweetRecord(from: cdTweet), tweet.authorId == userId {
-                        // Remove from access times
-                        lockedRemoveAccessTime(for: tweet.mid)
                         Task { @MainActor in
                             self.clearHeightCache(for: tweet.mid)
                         }
@@ -1026,7 +869,6 @@ extension TweetCacheManager {
                 }
                 if deletedCount > 0 {
                     try? context.save()
-                    saveAccessTimes()
                     print("DEBUG: [TweetCacheManager] Deleted \(deletedCount) tweets from user \(userId) in cache: \(cacheKey)")
                 }
             }
@@ -1057,34 +899,6 @@ extension TweetCacheManager {
         // nothing more and split displayed tweets into two unsynced objects.
         Tweet.releaseUnusedInstances()
         print("DEBUG: [TweetCacheManager] Cleared memory cache")
-    }
-    
-    /// Release a percentage of tweet cache to free memory
-    func releasePartialCache(percentage: Int) {
-        let percentageToRemove = max(1, min(percentage, 90)) // Ensure 1-90% range
-        
-        context.performAndWait {
-            let request: NSFetchRequest<CDTweet> = CDTweet.fetchRequest()
-            
-            // Sort by cache time (oldest first) for LRU strategy
-            request.sortDescriptors = [NSSortDescriptor(key: "timeCached", ascending: true)]
-            
-            if let allTweets = try? context.fetch(request) {
-                let countToRemove = max(1, (allTweets.count * percentageToRemove) / 100)
-                let tweetsToRemove = Array(allTweets.prefix(countToRemove))
-                
-                for tweet in tweetsToRemove {
-                    if let tweetId = tweet.tid {
-                        Task { @MainActor in
-                            self.clearHeightCache(for: tweetId)
-                        }
-                    }
-                    context.delete(tweet)
-                }
-                
-                try? context.save()
-            }
-        }
     }
     
     func clearCacheForUser(userId: String) {

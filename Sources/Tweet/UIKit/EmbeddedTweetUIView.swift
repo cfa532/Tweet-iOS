@@ -238,7 +238,6 @@ class EmbeddedTweetUIView: UIView {
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.reloadPreviewAfterRouteChange() }
         }
-        TweetCacheManager.shared.markTweetAccessed(tweet.mid)
     }
 
     private static func previewBaseURL(for tweet: Tweet) -> URL {
