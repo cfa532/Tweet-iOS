@@ -31,6 +31,17 @@ class EmbeddedTweetUIView: UIView {
     private static let maxPreviewUTF16Length = 1_024
     // The card's left edge extends past the feed's content column by this inset.
     static let leadingExtension: CGFloat = 4
+    private static let inset: CGFloat = 8
+    private static let headerHeight: CGFloat = 30
+    private static let headerSpacing: CGFloat = 4
+    private static var textFont: UIFont {
+        #if targetEnvironment(macCatalyst)
+        TweetBodyUIView.contentFont
+        #else
+        .preferredFont(forTextStyle: .subheadline)
+        #endif
+    }
+    private static let measurementLabel = UILabel()
 
     private let avatarView = AvatarUIView()
     private let headerView = TweetHeaderUIView()
@@ -43,7 +54,11 @@ class EmbeddedTweetUIView: UIView {
     private let contentStack = UIStackView()
     private let placeholderLabel = UILabel()
 
+    /// Fixed card size, used when there is an attachment thumbnail to fill it.
     private var cardHeight: NSLayoutConstraint!
+    /// A text-only card fits its text instead, up to that same size.
+    private var cardMaxHeight: NSLayoutConstraint!
+    private var textBottom: NSLayoutConstraint!
     private var placeholderHeight: NSLayoutConstraint!
     private var contentBottom: NSLayoutConstraint!
     private var attachmentAspect: NSLayoutConstraint!
@@ -88,17 +103,15 @@ class EmbeddedTweetUIView: UIView {
         headerView.useCompactLayout()
 
         contentStack.axis = .vertical
-        contentStack.spacing = 4
+        contentStack.spacing = Self.headerSpacing
         contentStack.addArrangedSubview(headerRow)
         contentStack.addArrangedSubview(previewRow)
-        #if targetEnvironment(macCatalyst)
-        textLabel.font = TweetBodyUIView.contentFont
-        #else
-        textLabel.font = .preferredFont(forTextStyle: .subheadline)
+        textLabel.font = Self.textFont
+        #if !targetEnvironment(macCatalyst)
         textLabel.adjustsFontForContentSizeCategory = true
         #endif
         textLabel.textColor = XTheme.text
-        // This fixed-size card is a feed preview. An unlimited label typesets the
+        // This size-capped card is a feed preview. An unlimited label typesets the
         // entire quoted document during setText and intrinsic-size calculation,
         // even though the card clips it. Use the feed's existing preview line cap.
         textLabel.numberOfLines = TweetBodyUIView.maxContentLines
@@ -138,20 +151,21 @@ class EmbeddedTweetUIView: UIView {
         cardHeight = heightAnchor.constraint(equalTo: widthAnchor, multiplier: 1 / Self.aspectRatio)
         placeholderHeight = heightAnchor.constraint(equalToConstant: Self.placeholderHeight)
         cardHeight.priority = UILayoutPriority(999)
+        cardMaxHeight = heightAnchor.constraint(lessThanOrEqualTo: widthAnchor, multiplier: 1 / Self.aspectRatio)
+        cardMaxHeight.priority = UILayoutPriority(999)
+        textBottom = textLabel.bottomAnchor.constraint(equalTo: previewRow.bottomAnchor)
         placeholderHeight.priority = .defaultHigh
-        contentBottom = contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -8)
+        contentBottom = contentStack.bottomAnchor.constraint(equalTo: bottomAnchor, constant: -Self.inset)
         attachmentAspect = attachmentView.widthAnchor.constraint(equalTo: attachmentView.heightAnchor)
         emptyAttachmentWidth = attachmentView.widthAnchor.constraint(equalToConstant: 0)
         textLeading = textLabel.leadingAnchor.constraint(equalTo: attachmentView.trailingAnchor)
-        #if !targetEnvironment(macCatalyst)
-        headerRow.heightAnchor.constraint(equalToConstant: 30).isActive = true
-        #endif
         NSLayoutConstraint.activate([
+            headerRow.heightAnchor.constraint(equalToConstant: Self.headerHeight),
             avatarView.widthAnchor.constraint(equalToConstant: Self.avatarSize),
             avatarView.heightAnchor.constraint(equalToConstant: Self.avatarSize),
-            contentStack.topAnchor.constraint(equalTo: topAnchor, constant: 8),
-            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
-            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
+            contentStack.topAnchor.constraint(equalTo: topAnchor, constant: Self.inset),
+            contentStack.leadingAnchor.constraint(equalTo: leadingAnchor, constant: Self.inset),
+            contentStack.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -Self.inset),
             placeholderLabel.leadingAnchor.constraint(equalTo: leadingAnchor, constant: 8),
             placeholderLabel.trailingAnchor.constraint(equalTo: trailingAnchor, constant: -8),
             placeholderLabel.centerYAnchor.constraint(equalTo: centerYAnchor),
@@ -187,6 +201,54 @@ class EmbeddedTweetUIView: UIView {
         if let loadedTweet { onTap?(loadedTweet) }
     }
 
+    private static func previewText(for tweet: Tweet) -> String {
+        let text = [tweet.title, tweet.content]
+            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
+            .filter { !$0.isEmpty }
+            .joined(separator: "\n\n")
+        // A line cap does not stop CoreText from shaping the whole string it is given,
+        // so a long quoted document still stalled the cell. Hand the label only a
+        // prefix sized to what this clipped card can show.
+        return TweetBodyUIView.contentForTruncationLayout(text, maxLength: maxPreviewUTF16Length).text
+    }
+
+    /// Height of a loaded card, equal to what its constraints lay out to.
+    /// Pass `measuresText: false` where many rows are sized at once: text that has not
+    /// been measured yet is then estimated instead of typeset.
+    static func height(for tweet: Tweet, width: CGFloat, measuresText: Bool) -> CGFloat {
+        let maxHeight = width / aspectRatio
+        guard tweet.attachments?.isEmpty ?? true else { return maxHeight }
+
+        let textWidth = width - inset * 2
+        let chrome = inset + headerHeight + headerSpacing + inset
+        if tweet.cachedQuoteTextHeight >= 0, tweet.cachedQuoteTextWidth == textWidth {
+            return min(maxHeight, chrome + tweet.cachedQuoteTextHeight)
+        }
+
+        let text = previewText(for: tweet)
+        guard !text.isEmpty else { return min(maxHeight, chrome) }
+        let font = textFont
+        func estimatedHeight(width: CGFloat) -> CGFloat {
+            TweetBodyUIView.estimatedTextHeight(
+                for: text, availableWidth: width, font: font, lineHeight: font.lineHeight
+            )
+        }
+        guard measuresText else { return min(maxHeight, chrome + estimatedHeight(width: textWidth)) }
+        // Text that overflows the card even at twice its width needs no typesetting.
+        if chrome + estimatedHeight(width: textWidth * 2) >= maxHeight { return maxHeight }
+
+        measurementLabel.font = font
+        measurementLabel.numberOfLines = TweetBodyUIView.maxContentLines
+        measurementLabel.lineBreakMode = .byTruncatingTail
+        measurementLabel.text = text
+        let textHeight = measurementLabel.sizeThatFits(
+            CGSize(width: textWidth, height: .greatestFiniteMagnitude)
+        ).height
+        tweet.cachedQuoteTextHeight = textHeight
+        tweet.cachedQuoteTextWidth = textWidth
+        return min(maxHeight, chrome + textHeight)
+    }
+
     func configure(tweet: Tweet) {
         if loadedTweet === tweet { return }
         loadTask?.cancel()
@@ -197,20 +259,9 @@ class EmbeddedTweetUIView: UIView {
         placeholderLabel.isHidden = true
         placeholderHeight.isActive = false
         contentStack.isHidden = false
-        cardHeight.isActive = true
         contentBottom.isActive = true
         headerView.configure(tweet: tweet)
-        let previewText = [tweet.title, tweet.content]
-            .compactMap { $0?.trimmingCharacters(in: .whitespacesAndNewlines) }
-            .filter { !$0.isEmpty }
-            .joined(separator: "\n\n")
-        // A line cap does not stop CoreText from shaping the whole string it is given,
-        // so a long quoted document still stalled the cell. Hand the label only a
-        // prefix sized to what this clipped card can show.
-        textLabel.text = TweetBodyUIView.contentForTruncationLayout(
-            previewText,
-            maxLength: Self.maxPreviewUTF16Length
-        ).text
+        textLabel.text = Self.previewText(for: tweet)
 
         avatarSubscription = tweet.$author
             .compactMap { $0 }
@@ -222,6 +273,7 @@ class EmbeddedTweetUIView: UIView {
             }
 
         if let attachment = tweet.attachments?.first {
+            cardHeight.isActive = true
             emptyAttachmentWidth.isActive = false
             attachmentAspect.isActive = true
             attachmentView.isHidden = false
@@ -237,6 +289,9 @@ class EmbeddedTweetUIView: UIView {
                 .filter { $0 == authorId }
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] _ in self?.reloadPreviewAfterRouteChange() }
+        } else {
+            cardMaxHeight.isActive = true
+            textBottom.isActive = true
         }
     }
 
@@ -308,7 +363,6 @@ class EmbeddedTweetUIView: UIView {
         placeholderLabel.isHidden = false
         contentStack.isHidden = true
         contentBottom.isActive = false
-        cardHeight.isActive = false
         placeholderHeight.isActive = true
     }
 
@@ -343,6 +397,9 @@ class EmbeddedTweetUIView: UIView {
         avatarSubscription = nil
         avatarView.prepareForReuse()
         headerView.prepareForReuse()
+        cardHeight.isActive = false
+        cardMaxHeight.isActive = false
+        textBottom.isActive = false
         attachmentView.isHidden = true
         attachmentAspect.isActive = false
         emptyAttachmentWidth.isActive = true

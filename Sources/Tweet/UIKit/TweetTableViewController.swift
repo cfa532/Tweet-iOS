@@ -2798,11 +2798,12 @@ class TweetTableViewController: UITableViewController {
             displayTweet = tweet
         }
 
-        // The embedded card is sized from its width, so only the post's own
-        // text layout needs to be warm for the exact calculation.
+        // Only the post's own text layout has to be warm for the exact calculation;
+        // a quote card whose text is still cold is estimated.
         if displayTweet.cachedMeasuredTextHeight >= 0,
            displayTweet.cachedMeasuredTextWidth == contentWidth {
-            return Self.calculateTweetHeight(for: tweet, rowWidth: layoutWidth, cellHorizontalPadding: padding)
+            return Self.calculateTweetHeight(for: tweet, rowWidth: layoutWidth, cellHorizontalPadding: padding,
+                                             measuresQuoteText: false)
                 + dividerHeight
         }
 
@@ -2938,7 +2939,7 @@ class TweetTableViewController: UITableViewController {
         height += quotedTweet != nil ? 12 : (hasCaptionLabel ? 4 : 10)
 
         if let quotedTweet {
-            height += embeddedQuoteHeight(for: quotedTweet, contentWidth: contentWidth) + 10
+            height += embeddedQuoteHeight(for: quotedTweet, contentWidth: contentWidth, measuresText: false) + 10
         }
 
         height += 30 + 8 + 1
@@ -2960,7 +2961,8 @@ class TweetTableViewController: UITableViewController {
     static func calculateTweetHeight(
         for tweet: Tweet,
         rowWidth: CGFloat? = nil,
-        cellHorizontalPadding: CGFloat = 16
+        cellHorizontalPadding: CGFloat = 16,
+        measuresQuoteText: Bool = true
     ) -> CGFloat {
         // Determine if this is a pure retweet (show original content) or regular/quoted
         let isRetweet = tweet.originalTweetId != nil && tweet.originalAuthorId != nil
@@ -3084,7 +3086,8 @@ class TweetTableViewController: UITableViewController {
         }
 
         if let quotedTweet {
-            height += embeddedQuoteHeight(for: quotedTweet, contentWidth: contentWidth) + 10
+            height += embeddedQuoteHeight(for: quotedTweet, contentWidth: contentWidth,
+                                          measuresText: measuresQuoteText) + 10
         }
 
         // Action bar (fixed 30pt)
@@ -3099,12 +3102,18 @@ class TweetTableViewController: UITableViewController {
         return height
     }
 
-    private static func embeddedQuoteHeight(for tweet: Tweet, contentWidth: CGFloat) -> CGFloat {
+    private static func embeddedQuoteHeight(
+        for tweet: Tweet, contentWidth: CGFloat, measuresText: Bool
+    ) -> CGFloat {
         guard let originalId = tweet.originalTweetId,
-              Tweet.getInstance(for: originalId) != nil else {
+              let original = Tweet.getInstance(for: originalId) else {
             return EmbeddedTweetUIView.placeholderHeight
         }
-        return (contentWidth + EmbeddedTweetUIView.leadingExtension) / EmbeddedTweetUIView.aspectRatio
+        return EmbeddedTweetUIView.height(
+            for: original,
+            width: contentWidth + EmbeddedTweetUIView.leadingExtension,
+            measuresText: measuresText
+        )
     }
 
     override func tableView(_ tableView: UITableView, heightForRowAt indexPath: IndexPath) -> CGFloat {

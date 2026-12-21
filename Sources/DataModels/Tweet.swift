@@ -170,6 +170,9 @@ class Tweet: @MainActor Identifiable, @MainActor Codable, ObservableObject {
     // TRANSIENT: Cached sizeThatFits result to avoid repeated TextKit layout passes
     var cachedMeasuredTextHeight: CGFloat = -1
     var cachedMeasuredTextWidth: CGFloat = 0
+    // TRANSIENT: The same, for this tweet's text inside a quote card
+    var cachedQuoteTextHeight: CGFloat = -1
+    var cachedQuoteTextWidth: CGFloat = 0
 
     // MARK: - Render caches
 
@@ -231,6 +234,8 @@ class Tweet: @MainActor Identifiable, @MainActor Codable, ObservableObject {
         cachedContentWidth = 0
         cachedMeasuredTextHeight = -1
         cachedMeasuredTextWidth = 0
+        cachedQuoteTextHeight = -1
+        cachedQuoteTextWidth = 0
         cachedHeight = nil
         cachedHeightWidth = 0
         TweetHeightCache.shared.removeHeight(for: mid)

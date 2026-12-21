@@ -743,7 +743,7 @@ class TweetBodyUIView: UIView {
     // nonisolated: constant values, safe to read from background threads.
     nonisolated static let contentFont = UIFont.systemFont(ofSize: 16, weight: .regular)
     nonisolated static let maxContentLines = 7
-    nonisolated private static let contentLineHeight: CGFloat = 22
+    nonisolated static let contentLineHeight: CGFloat = 22
 
     nonisolated private static func makeContentParagraphStyle() -> NSParagraphStyle {
         let style = NSMutableParagraphStyle()
@@ -760,9 +760,15 @@ class TweetBodyUIView: UIView {
     /// about half that, so a flat 8.5pt per character counted roughly twice as many
     /// characters per line as a Chinese tweet actually fits — the estimate came out whole
     /// lines short, and `contentSize` then jumped every time such a row was realized.
-    nonisolated static func estimatedTextHeight(for content: String, availableWidth: CGFloat) -> CGFloat {
+    /// `EmbeddedTweetUIView` passes its own font metrics.
+    nonisolated static func estimatedTextHeight(
+        for content: String,
+        availableWidth: CGFloat,
+        font: UIFont = contentFont,
+        lineHeight: CGFloat = contentLineHeight
+    ) -> CGFloat {
         let width = max(1, availableWidth)
-        let wideAdvance = contentFont.pointSize
+        let wideAdvance = font.pointSize
         let narrowAdvance = wideAdvance / 2
         var consumed: CGFloat = 0
         var lines = 1
@@ -784,7 +790,7 @@ class TweetBodyUIView: UIView {
         }
 
         let capped = max(1, min(maxContentLines, lines))
-        return CGFloat(capped) * contentLineHeight
+        return CGFloat(capped) * lineHeight
     }
 
     /// True for scripts whose glyphs occupy a full em in this font.
