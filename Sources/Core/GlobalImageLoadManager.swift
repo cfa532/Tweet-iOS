@@ -433,7 +433,7 @@ final class GlobalImageLoadManager: ObservableObject {
 
         // Try to process it immediately if we have capacity
         if canStartLoad(priority: newPriority) {
-            processNextPendingRequest()
+            processPendingRequests()
         }
     }
     
@@ -531,16 +531,16 @@ final class GlobalImageLoadManager: ObservableObject {
     func beginFocusedImageLoad(for mid: String) {
         guard !mid.isEmpty else { return }
         focusedImageMID = mid
-        cancelBlockedActiveLoadsForFocusedImage()
+        requeueBlockedActiveLoadsForFocusedImage()
         print("🎯 [IMAGE LOAD] Focused image load started: \(mid)")
-        processNextPendingRequest()
+        processPendingRequests()
     }
 
     func endFocusedImageLoad(for mid: String) {
         guard focusedImageMID == mid else { return }
         focusedImageMID = nil
         print("🎯 [IMAGE LOAD] Focused image load ended: \(mid)")
-        processNextPendingRequest()
+        processPendingRequests()
     }
     
     /// Get current memory usage information (cached from the background sampler).
@@ -586,34 +586,44 @@ final class GlobalImageLoadManager: ObservableObject {
         return request.attachment.mid != focusedImageMID
     }
 
-    private func cancelBlockedActiveLoadsForFocusedImage() {
+    /// Stop the downloads competing with the fullscreen image and put their requests
+    /// back in the pending queue, where they wait until the focus ends. The feed cells
+    /// behind the overlay still count as visible, so completing them with nil here
+    /// would show a load-failure button for a load that never failed.
+    private func requeueBlockedActiveLoadsForFocusedImage() {
         guard let focusedImageMID else { return }
 
-        var cancelled = 0
+        var requeued = 0
         for id in Array(activeLoads.keys) {
             let mediaID = activeLoadKeyById[id] ?? id
             guard mediaID != focusedImageMID else { continue }
 
+            let requests = (activeLoadRequests[id].map { [$0] } ?? [])
+                + (activeLoadWaiters.removeValue(forKey: id) ?? [])
             ImageCacheManager.shared.cancelImageLoad(forMid: mediaID)
-            abandonActiveLoad(id)
-            cancelled += 1
+            activeLoads[id]?.cancel()
+            clearActiveLoadState(for: id)
+            // Re-entering through loadImage queues each request behind the focused image
+            // and rebuilds the interest counts just cleared. This is the same attempt
+            // continuing, so it keeps its retry budget.
+            requests.forEach { loadImage(request: $0, isRetry: true) }
+            requeued += 1
         }
 
-        if cancelled > 0 {
-            print("🛑 [IMAGE LOAD] Cancelled \(cancelled) active non-focused image load(s) for fullscreen image \(focusedImageMID)")
+        if requeued > 0 {
+            print("⏸️ [IMAGE LOAD] Requeued \(requeued) active non-focused image load(s) behind fullscreen image \(focusedImageMID)")
             updateStatistics()
         }
     }
 
-    /// End an active load and notify every attached requester with `image`
-    /// (nil unless a cache hit is already in hand). A dropped completion
-    /// strands a visible cell on a spinner forever — nothing re-issues its
-    /// load — so every deliberate cancellation goes through here.
-    private func abandonActiveLoad(_ id: String, image: UIImage? = nil) {
+    /// End an active load for good and notify every attached requester. A dropped
+    /// completion strands a visible cell on a spinner forever — nothing re-issues
+    /// its load — so a cancellation that will not be restarted goes through here.
+    private func abandonActiveLoad(_ id: String) {
         if let request = activeLoadRequests[id] {
-            completeRequest(request, with: image)
+            completeRequest(request, with: nil)
         } else {
-            activeLoadWaiters.removeValue(forKey: id)?.forEach { $0.completion(image) }
+            activeLoadWaiters.removeValue(forKey: id)?.forEach { $0.completion(nil) }
         }
         activeLoads[id]?.cancel()
         if let workItem = scheduledRetries.removeValue(forKey: id) {
@@ -770,19 +780,18 @@ final class GlobalImageLoadManager: ObservableObject {
             // Check if image is already cached (disk I/O runs off main actor in detached task)
             if let cachedImage = ImageCacheManager.shared.getCompressedImage(for: request.attachment) {
                 await MainActor.run {
+                    // Whoever cancelled this task already settled its load state. The
+                    // id may belong to a newer load by now, so leave that state alone.
                     guard !Task.isCancelled else {
-                        // Even cancelled, hand the cached image to whoever is
-                        // still attached; the departing caller's guards ignore it.
-                        self.abandonActiveLoad(request.id, image: cachedImage)
                         self.updateStatistics()
-                        self.processNextPendingRequest()
+                        self.processPendingRequests()
                         return
                     }
                     self.completeRequest(request, with: cachedImage)
                     self.completedRequests.insert(request.id)
                     self.clearActiveLoadState(for: request.id)
                     self.updateStatistics()
-                    self.processNextPendingRequest()
+                    self.processPendingRequests()
                 }
                 return
             }
@@ -793,11 +802,10 @@ final class GlobalImageLoadManager: ObservableObject {
             await MainActor.run {
                 let mediaID = MimeiId(request.attachment.mid)
 
+                // As above: a cancelled task no longer owns the state under its id.
                 guard !Task.isCancelled else {
-                    print("DEBUG: [GlobalImageLoadManager] Task cancelled for \(request.id) - notifying requesters")
-                    self.abandonActiveLoad(request.id)
                     self.updateStatistics()
-                    self.processNextPendingRequest()
+                    self.processPendingRequests()
                     return
                 }
 
@@ -825,7 +833,7 @@ final class GlobalImageLoadManager: ObservableObject {
                 }
                 self.clearActiveLoadState(for: request.id)
                 self.updateStatistics()
-                self.processNextPendingRequest()
+                self.processPendingRequests()
             }
         }
         
@@ -911,16 +919,14 @@ final class GlobalImageLoadManager: ObservableObject {
         return active < maxConcurrentLoads && priority.rawValue >= ImageLoadingPriority.high.rawValue
     }
 
-    private func processNextPendingRequest() {
-        guard !pendingRequests.isEmpty else { return }
-
-        guard let nextIndex = pendingRequests.firstIndex(where: { request in
+    private func processPendingRequests() {
+        // Fill every free slot, highest priority first: when a fullscreen image releases
+        // its focus, a whole grid of held loads becomes startable at once.
+        while let nextIndex = pendingRequests.firstIndex(where: { request in
             !isBlockedByFocusedImage(request) && canStartLoad(priority: request.priority)
-        }) else { return }
-
-        // Get the highest priority request that is allowed to start now.
-        let nextRequest = pendingRequests.remove(at: nextIndex)
-        startLoading(nextRequest)
+        }) {
+            startLoading(pendingRequests.remove(at: nextIndex))
+        }
     }
     
     private func deferRequest(_ request: ImageLoadRequest) {
@@ -1235,7 +1241,7 @@ final class GlobalImageLoadManager: ObservableObject {
     
     private func handleAppForegrounded() {
         // Resume processing pending requests
-        processNextPendingRequest()
+        processPendingRequests()
     }
     
     deinit {
