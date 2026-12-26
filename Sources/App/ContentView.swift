@@ -94,9 +94,8 @@ struct ContentView: View {
     @State private var showLoginSheet = false
     @State private var notificationObservers: [NSObjectProtocol] = []
     @State private var didClearStartupNewTweetsBanner = false
-    #if !targetEnvironment(macCatalyst)
+    /// Height of the custom tab bar; stays 0 on Mac Catalyst, which has no tab bar.
     @State private var bottomNavigationHeight: CGFloat = 0
-    #endif
     @State private var isHandlingDeeplink = false
     @State private var isHomeNavigationReady = false
     @State private var deeplinkNavigationTask: Task<Void, Never>?
@@ -488,6 +487,7 @@ struct ContentView: View {
             } else if selectedTab == 3 {
                 SearchScreen(
                     focusRequest: searchFocusRequest,
+                    bottomBarHeight: bottomNavigationHeight,
                     onShowLogin: {
                         showLoginSheet = true
                     },
@@ -501,9 +501,6 @@ struct ContentView: View {
                         }
                     }
                 )
-                #if !targetEnvironment(macCatalyst)
-                .safeAreaPadding(.bottom, bottomNavigationHeight)
-                #endif
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)

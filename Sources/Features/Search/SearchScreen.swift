@@ -2,6 +2,7 @@ import SwiftUI
 
 struct SearchScreen: View {
     let focusRequest: Int
+    let bottomBarHeight: CGFloat
     let onShowLogin: (() -> Void)?
     let onShowToast: ((String, Bool) -> Void)?
     @StateObject private var searchViewModel = SearchViewModel.shared
@@ -9,8 +10,9 @@ struct SearchScreen: View {
     @State private var navigationPath = NavigationPath()
     @FocusState private var isSearchFieldFocused: Bool
 
-    init(focusRequest: Int = 0, onShowLogin: (() -> Void)? = nil, onShowToast: ((String, Bool) -> Void)? = nil) {
+    init(focusRequest: Int = 0, bottomBarHeight: CGFloat = 0, onShowLogin: (() -> Void)? = nil, onShowToast: ((String, Bool) -> Void)? = nil) {
         self.focusRequest = focusRequest
+        self.bottomBarHeight = bottomBarHeight
         self.onShowLogin = onShowLogin
         self.onShowToast = onShowToast
     }
@@ -196,6 +198,9 @@ struct SearchScreen: View {
             .onChange(of: navigationPath.count) { _, _ in
                 hideKeyboard()
             }
+            // Must be inside the NavigationStack: safe-area padding applied to the stack
+            // itself does not reach its content, leaving the last row under the tab bar.
+            .safeAreaPadding(.bottom, bottomBarHeight)
             .background(XTheme.backgroundColor)
             .navigationTitle(LocalizedStringKey("Search"))
             .navigationBarTitleDisplayMode(.inline)
