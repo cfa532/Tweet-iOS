@@ -527,11 +527,12 @@ final class GlobalImageLoadManager: ObservableObject {
         return pendingRequests.contains { $0.attachment.mid == id }
     }
 
-    /// Let the fullscreen image own image-download starts until it has a usable result.
+    /// Hold back image downloads that have not started, so the image just opened
+    /// fullscreen loads first. Running downloads carry on. The caller ends the focus as
+    /// soon as that image has loaded or failed, not when fullscreen closes.
     func beginFocusedImageLoad(for mid: String) {
         guard !mid.isEmpty else { return }
         focusedImageMID = mid
-        requeueBlockedActiveLoadsForFocusedImage()
         print("🎯 [IMAGE LOAD] Focused image load started: \(mid)")
         processPendingRequests()
     }
@@ -584,36 +585,6 @@ final class GlobalImageLoadManager: ObservableObject {
     private func isBlockedByFocusedImage(_ request: ImageLoadRequest) -> Bool {
         guard let focusedImageMID else { return false }
         return request.attachment.mid != focusedImageMID
-    }
-
-    /// Stop the downloads competing with the fullscreen image and put their requests
-    /// back in the pending queue, where they wait until the focus ends. The feed cells
-    /// behind the overlay still count as visible, so completing them with nil here
-    /// would show a load-failure button for a load that never failed.
-    private func requeueBlockedActiveLoadsForFocusedImage() {
-        guard let focusedImageMID else { return }
-
-        var requeued = 0
-        for id in Array(activeLoads.keys) {
-            let mediaID = activeLoadKeyById[id] ?? id
-            guard mediaID != focusedImageMID else { continue }
-
-            let requests = (activeLoadRequests[id].map { [$0] } ?? [])
-                + (activeLoadWaiters.removeValue(forKey: id) ?? [])
-            ImageCacheManager.shared.cancelImageLoad(forMid: mediaID)
-            activeLoads[id]?.cancel()
-            clearActiveLoadState(for: id)
-            // Re-entering through loadImage queues each request behind the focused image
-            // and rebuilds the interest counts just cleared. This is the same attempt
-            // continuing, so it keeps its retry budget.
-            requests.forEach { loadImage(request: $0, isRetry: true) }
-            requeued += 1
-        }
-
-        if requeued > 0 {
-            print("⏸️ [IMAGE LOAD] Requeued \(requeued) active non-focused image load(s) behind fullscreen image \(focusedImageMID)")
-            updateStatistics()
-        }
     }
 
     /// End an active load for good and notify every attached requester. A dropped

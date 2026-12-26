@@ -158,7 +158,6 @@ struct MediaBrowserView: View {
                 setupFullScreenManager()
                 OverlayVisibilityCoordinator.shared.beginOverlayIfNeeded(id: "mediaBrowserView", source: "MediaBrowserView")
                 NotificationCenter.default.post(name: .stopAllVideos, object: nil)
-                updateFocusedImageLoad(for: currentIndex)
 
                 // Fullscreen has its own autoplay list. Feed and inline players
                 // must stay stopped while fullscreen is active.
@@ -312,6 +311,13 @@ struct MediaBrowserView: View {
         guard let focusedImageMid else { return }
         GlobalImageLoadManager.shared.endFocusedImageLoad(for: focusedImageMid)
         self.focusedImageMid = nil
+    }
+
+    /// The opened image has its final result, so let the other images load.
+    /// Ignored when the user has already moved on to another image.
+    private func finishFocusedImageLoad(of attachment: MimeiFileType) {
+        guard focusedImageMid == attachment.mid else { return }
+        clearFocusedImageLoad()
     }
 
     private func cancelOriginalImageTasks(except protectedIndex: Int?) {
@@ -875,6 +881,11 @@ struct MediaBrowserView: View {
         // ✅ FIX: Remove baseUrl from request ID - cache key is based on mid, so request ID should match
         // Keep index prefix to distinguish between different browser views of the same image
         let loadId = "browser_\(index)_\(attachment.mid)"
+
+        // The focus starts with the load it protects and ends when that load does.
+        if index == currentIndex {
+            updateFocusedImageLoad(for: index)
+        }
         
         // First, try to get compressed image immediately
         if let compressedImage = ImageCacheManager.shared.getCompressedImage(for: attachment) {
@@ -882,7 +893,10 @@ struct MediaBrowserView: View {
             
             // ✅ Load original image in background and replace compressed cache
             // This ensures fullscreen views use the highest quality image
-            guard let url = attachment.getUrl(baseUrl) else { return }
+            guard let url = attachment.getUrl(baseUrl) else {
+                finishFocusedImageLoad(of: attachment)
+                return
+            }
             if index == currentIndex {
                 startOriginalImageLoad(for: attachment, at: index, url: url)
             }
@@ -895,6 +909,7 @@ struct MediaBrowserView: View {
         // Load and cache compressed image
         guard let url = attachment.getUrl(baseUrl) else { 
             imageStates[index] = .error
+            finishFocusedImageLoad(of: attachment)
             return 
         }
         
@@ -915,6 +930,7 @@ struct MediaBrowserView: View {
                 }
             } else {
                 self.imageStates[index] = .error
+                self.finishFocusedImageLoad(of: attachment)
             }
         }
     }
@@ -940,10 +956,11 @@ struct MediaBrowserView: View {
             }
 
             await MainActor.run {
-                if self.originalImageTasks[index]?.isCancelled != false {
-                    return
-                }
+                // A cancelled task may have been replaced; the entry and the focus
+                // then belong to the newer load.
+                guard !Task.isCancelled else { return }
                 self.originalImageTasks.removeValue(forKey: index)
+                self.finishFocusedImageLoad(of: attachment)
             }
         }
     }
