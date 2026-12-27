@@ -251,7 +251,8 @@ Response (Failed):
 
 **Polling Logic:**
 - Interval: 5 seconds
-- Max duration: 10 minutes (120 attempts)
+- Max duration: 60 minutes for a new post's video while the server reports it running; 10 minutes per job for comments, edits and messages
+- A new post's attachment expires only after its size-based budget passes without progress (new bytes, or a server reply that the job is running)
 - Checks ALL jobs in parallel
 - Stops if ANY job fails
 - Continues until ALL complete

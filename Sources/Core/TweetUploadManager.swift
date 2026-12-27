@@ -24,68 +24,6 @@ struct VideoConversionStatus {
     let cid: String?
 }
 
-enum UploadTimeout {
-    // The pool retains a session per (URL, timeout). Use whole-minute size
-    // bands so different file sizes can share clients, including their sums.
-    // Allow one minute per started MiB through 5 MiB. The 100 MiB tier
-    // also covers larger inputs without changing upload eligibility.
-    static func attachment(bytes: Int64?) -> TimeInterval {
-        let mib: Int64 = 1024 * 1024
-        guard let bytes else { return 4 * 60 }
-        switch bytes {
-        case ...(5 * mib):    return max(1, ceil(Double(bytes) / Double(mib))) * 60
-        case ...(20 * mib):   return 6 * 60
-        case ...(50 * mib):   return 8 * 60
-        default:              return 10 * 60
-        }
-    }
-
-    static let json: TimeInterval = 60
-
-    // Inherited by route lookup, session negotiation and every RPC in this
-    // stage. The pool still has a finite set of timeout classes.
-    @TaskLocal static var deadline: ContinuousClock.Instant?
-
-    static func remaining(until limit: ContinuousClock.Instant) -> TimeInterval {
-        let parts = ContinuousClock.now.duration(to: limit).components
-        return Double(parts.seconds) + Double(parts.attoseconds) / 1e18
-    }
-
-    // Cancel only this stage, never the queue worker. Await its cleanup so a
-    // late receipt cannot overwrite a newer checkpoint or race manual retry.
-    @MainActor
-    static func run<T: Sendable>(
-        until limit: ContinuousClock.Instant?,
-        operation: @escaping @MainActor @Sendable () async throws -> T
-    ) async throws -> T {
-        try Task.checkCancellation()
-        guard let limit else { return try await operation() }
-        guard ContinuousClock.now < limit else { throw URLError(.timedOut) }
-        let work = Task { @MainActor in
-            try await $deadline.withValue(limit) {
-                try Task.checkCancellation()
-                return try await operation()
-            }
-        }
-        let timer = Task { @MainActor in
-            do { try await Task.sleep(until: limit, clock: .continuous) } catch { return }
-            work.cancel()
-        }
-        defer { timer.cancel() }
-        do {
-            return try await withTaskCancellationHandler {
-                try await work.value
-            } onCancel: {
-                work.cancel()
-            }
-        } catch {
-            try Task.checkCancellation()
-            if ContinuousClock.now >= limit { throw URLError(.timedOut) }
-            throw error
-        }
-    }
-}
-
 /// Main-actor upload coordinator for UI-owned tweet/user models and upload progress state.
 @MainActor
 final class TweetUploadManager {
@@ -239,9 +177,8 @@ final class TweetUploadManager {
         let budgets = saved.itemData.map { item in
             UploadTimeout.attachment(bytes: item.data.isEmpty ? item.fileSize : Int64(item.data.count))
         }
-        let postDeadline = saved.type == "tweet"
-            ? ContinuousClock.now.advanced(by: .seconds(budgets.reduce(UploadTimeout.json, +)))
-            : nil
+        // Comments, edits and messages keep their existing timeouts.
+        let isNewPost = saved.type == "tweet"
         var pending = saved
         try Task.checkCancellation()
         try await savePendingUpload(pending)
@@ -249,9 +186,9 @@ final class TweetUploadManager {
         for index in pending.itemData.indices {
             let item = pending.itemData[index]
             if item.videoJobId == nil && item.cid != nil { continue }
-            if item.videoJobId != nil && postDeadline == nil { continue }
-            let limit = postDeadline.map { min($0, ContinuousClock.now.advanced(by: .seconds(budgets[index]))) }
-            pending = try await UploadTimeout.run(until: limit) { [self, pending, writeRouteResolved] in
+            if item.videoJobId != nil && !isNewPost { continue }
+            let stage = isNewPost ? UploadDeadline(budget: budgets[index]) : nil
+            pending = try await UploadTimeout.run(within: stage) { [self, pending, writeRouteResolved] in
                 var updated = pending
                 if item.videoJobId == nil {
                     try await transferAttachment(at: index, in: &updated, uploadUser: uploadUser,
@@ -259,11 +196,12 @@ final class TweetUploadManager {
                 }
                 // A video is unfinished until its job returns the playback CID.
                 // A resumed receipt goes straight to polling, without re-upload.
-                if let limit, updated.itemData[index].videoJobId != nil {
-                    try await waitForVideoJobs(&updated, uploadUser: uploadUser, indices: [index], deadline: limit)
+                if stage != nil, updated.itemData[index].videoJobId != nil {
+                    try await waitForVideoJobs(&updated, uploadUser: uploadUser, indices: [index],
+                                               deadline: .now.advanced(by: .seconds(UploadTimeout.videoProcessing)))
                 }
                 try Task.checkCancellation()
-                if let limit, ContinuousClock.now >= limit { throw URLError(.timedOut) }
+                if let stage, stage.hasExpired { throw URLError(.timedOut) }
                 return updated
             }
             writeRouteResolved = true
@@ -365,8 +303,8 @@ final class TweetUploadManager {
             try await quoteResult
             if let commentError { throw commentError }
         } else {
-            let limit = postDeadline.map { min($0, ContinuousClock.now.advanced(by: .seconds(UploadTimeout.json))) }
-            let posted = try await UploadTimeout.run(until: limit) { [pending] in
+            let stage = isNewPost ? UploadDeadline(budget: UploadTimeout.json) : nil
+            let posted = try await UploadTimeout.run(within: stage) { [pending] in
                 try await hproseInstance.uploadTweet(pending.record.makeTweet(), requestId: pending.id.uuidString)
             }
             guard let posted else { throw uploadError("Failed to upload tweet") }
@@ -507,6 +445,11 @@ final class TweetUploadManager {
                 // intact and try the next scheduled poll without an alert.
                 guard let status else { continue }
                 if status.status == "failed" { throw uploadError("Video processing failed") }
+                // The server confirmed the job is still running. Its percentage can
+                // stay unchanged for minutes; `deadline` bounds the whole job.
+                if status.status == "uploading" || status.status == "processing" {
+                    UploadTimeout.deadline?.progressed()
+                }
                 fractions[index] = max(fractions[index] ?? 0, Double(min(max(status.progress, 0), 100)) / 100)
                 if status.status == "completed" {
                     guard let cid = status.cid, !cid.isEmpty else {
@@ -668,7 +611,7 @@ extension TweetUploadManager {
         print("DEBUG: Checking video job status at: \(statusURL)")
         
         let config = URLSessionConfiguration.default
-        let timeout = min(30, UploadTimeout.deadline.map { UploadTimeout.remaining(until: $0) } ?? 30)
+        let timeout = min(30, UploadTimeout.deadline?.remaining ?? 30)
         guard timeout > 0 else { return nil }
         config.timeoutIntervalForRequest = timeout
         config.timeoutIntervalForResource = timeout

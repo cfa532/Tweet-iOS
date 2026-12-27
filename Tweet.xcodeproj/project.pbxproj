@@ -149,6 +149,7 @@
 		7AEB7F402BE74FD494F95A3F /* ImageLoadManagerDebugView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 8FBB19FBBED94263AD0D72FB /* ImageLoadManagerDebugView.swift */; };
 		83EAEC82121BDEBE27822215 /* MediaCellUIView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 287E3F71119D457C80AEAA81 /* MediaCellUIView.swift */; };
 		87BA2CB8BF2E44C8861960D5 /* TweetUploadManager.swift in Sources */ = {isa = PBXBuildFile; fileRef = 272BC479AE354CCB82E251A3 /* TweetUploadManager.swift */; };
+		87BA2CB8BF2E44C8861960D6 /* UploadTimeout.swift in Sources */ = {isa = PBXBuildFile; fileRef = 272BC479AE354CCB82E251A4 /* UploadTimeout.swift */; };
 		8BFE5A55ECEA49F3A6FC6D3F /* TweetTableViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = 7A8664A026114553AC588E7A /* TweetTableViewController.swift */; };
 		9432536CBF9DB1A3ADCD2067 /* DocumentAttachmentsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = 77454EFF645F6F03E20DC055 /* DocumentAttachmentsView.swift */; };
 		A0F8F09D30F34289B896499E /* UploadProgressOverlay.swift in Sources */ = {isa = PBXBuildFile; fileRef = F8FB6E35582340A0B369D1A1 /* UploadProgressOverlay.swift */; };
@@ -177,6 +178,7 @@
 		1A1A1A1A1A1A1A1A1A1A1A29 /* ComposeTweetViewModel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; name = ComposeTweetViewModel.swift; path = Sources/Features/Compose/ComposeTweetViewModel.swift; sourceTree = SOURCE_ROOT; };
 		26C23D1D6A734A4BBAAF1B18 /* TweetTableViewCell.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweetTableViewCell.swift; sourceTree = "<group>"; };
 		272BC479AE354CCB82E251A3 /* TweetUploadManager.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TweetUploadManager.swift; sourceTree = "<group>"; };
+		272BC479AE354CCB82E251A4 /* UploadTimeout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = UploadTimeout.swift; sourceTree = "<group>"; };
 		287E3F71119D457C80AEAA81 /* MediaCellUIView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MediaCellUIView.swift; sourceTree = "<group>"; };
 		460680E92E16302C00D9D15A /* Constants.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Constants.swift; sourceTree = "<group>"; };
 		460680EB2E165F8300D9D15A /* LocalizationHelper.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalizationHelper.swift; sourceTree = "<group>"; };
@@ -445,6 +447,7 @@
 				4608E2D72DD5CA640051A92D /* HproseInstance.swift */,
 				4610F2A02F57C8B200C0DE01 /* HproseTransport.swift */,
 				272BC479AE354CCB82E251A3 /* TweetUploadManager.swift */,
+				272BC479AE354CCB82E251A4 /* UploadTimeout.swift */,
 				4608E2DC2DD5CA640051A92D /* VideoConversionService.swift */,
 				464EA34F2EEAE31800FC6AD1 /* PersistentVideoStateManager.swift */,
 				464EA3512EEAE39C00FC6AD1 /* VideoPlaybackSettings.swift */,
@@ -919,6 +922,7 @@
 				4608E2D82DD5CA640051A92D /* HproseInstance.swift in Sources */,
 				4610F2A12F57C8B200C0DE01 /* HproseTransport.swift in Sources */,
 				87BA2CB8BF2E44C8861960D5 /* TweetUploadManager.swift in Sources */,
+				87BA2CB8BF2E44C8861960D6 /* UploadTimeout.swift in Sources */,
 				4608E2DB2DD5CA640051A92D /* VideoConversionService.swift in Sources */,
 				4642A1DB2DD61FBC00A20E19 /* PreferenceHelper.swift in Sources */,
 				46DEEPLINK2E00000000000001 /* DeeplinkManager.swift in Sources */,

@@ -31,12 +31,12 @@ private func hproseError(_ message: @autoclosure () -> String) {
 }
 
 private final class UploadTransferProgress: NSObject, URLSessionTaskDelegate, Sendable {
-    let report: @Sendable (Double) -> Void
-    init(report: @escaping @Sendable (Double) -> Void) { self.report = report }
+    let report: @Sendable (_ sent: Int64, _ total: Int64) -> Void
+    init(report: @escaping @Sendable (_ sent: Int64, _ total: Int64) -> Void) { self.report = report }
     func urlSession(_ session: URLSession, task: URLSessionTask, didSendBodyData bytesSent: Int64,
                     totalBytesSent: Int64, totalBytesExpectedToSend: Int64) {
         guard totalBytesExpectedToSend > 0 else { return }
-        report(min(Double(totalBytesSent) / Double(totalBytesExpectedToSend), 1))
+        report(totalBytesSent, totalBytesExpectedToSend)
     }
 }
 
@@ -7438,9 +7438,10 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             let multipartFileSize = (try? FileManager.default.attributesOfItem(atPath: tempMultipartFile.path))?[.size] as? Int64 ?? 0
             request.setValue("\(multipartFileSize)", forHTTPHeaderField: "Content-Length")
             
-            // A ZIP transfer shares the time left after conversion and compression.
-            let timeout = UploadTimeout.deadline.map { UploadTimeout.remaining(until: $0) } ?? (6 * 60 * 60)
-            guard timeout > 0 else { throw URLError(.timedOut) }
+            // These limits are fixed once the request starts. A new post's stage
+            // cancels the transfer itself when it stops progressing.
+            let timeout: TimeInterval = 6 * 60 * 60
+            let stage = UploadTimeout.deadline
             request.timeoutInterval = timeout
             
             hproseDebug("DEBUG: [UPLOAD] Sending request to: \(url)")
@@ -7456,7 +7457,9 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
             uploadConfig.timeoutIntervalForResource = timeout
             let uploadSession = URLSession(configuration: uploadConfig)
             defer { uploadSession.finishTasksAndInvalidate() }
-            let delegate = UploadTransferProgress { fraction in
+            let delegate = UploadTransferProgress { sent, total in
+                stage?.progressed(bytes: sent, of: fileName)
+                let fraction = min(Double(sent) / Double(total), 1)
                 progressCallback?(NSLocalizedString("Uploading attachments...", comment: "Upload stage"), 60 + Int(fraction * 39))
             }
             let (responseData, response) = try await uploadSession.upload(for: request, fromFile: tempMultipartFile, delegate: delegate)
@@ -7659,6 +7662,7 @@ final class HproseInstance: ObservableObject, @unchecked Sendable {
                         offset += Int64(chunkData.count)
                         request["offset"] = offset
                         request["fsid"] = fsid
+                        UploadTimeout.deadline?.progressed(bytes: offset, of: fileName ?? "")
                         progressCallback?(NSLocalizedString("Uploading attachments...", comment: "Upload stage"),
                                           Int(Double(offset) / Double(max(totalBytes, 1)) * 99))
                     } else {

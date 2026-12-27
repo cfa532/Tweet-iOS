@@ -66,7 +66,7 @@ enum HproseTransport {
                     adjustForeground(invocation.priority, by: -1)
                     continuation.finish()
                 }
-                let remaining = UploadTimeout.remaining(until: deadline)
+                let remaining = deadline.remaining
                 guard remaining > 0 else { return }
                 // Hprose copies these settings into this invocation only.
                 let timeout = min(remaining, invocation.client.timeout)
