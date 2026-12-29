@@ -952,7 +952,7 @@ struct TweetMenu: View {
             }
                 .buttonStyle(.plain)
             } else {
-                ImmediateMenuButtonView(actions: immediateActions)
+                ImmediateMenuButtonView(actions: { immediateActions })
                     .frame(width: 44, height: 44)
                     .accessibilityLabel("Tweet options")
                     .accessibilityHint("Double tap to open tweet menu")

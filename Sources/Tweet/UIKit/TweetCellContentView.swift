@@ -50,16 +50,6 @@ class TweetCellContentView: UIView {
     private static var authorCacheLoadsInFlight = Set<String>()
     private static var authorRefreshesInFlight = Set<String>()
 
-    private struct MenuCacheKey: Equatable {
-        let tweetId: String
-        let isPinned: Bool
-        let showDelete: Bool
-        let isPrivate: Bool
-        let isOwnTweet: Bool
-        let showsAdminEdit: Bool
-        let commentParentTweetId: String?
-    }
-
     // MARK: - Subviews
 
     private let avatarView = AvatarUIView()
@@ -128,8 +118,6 @@ class TweetCellContentView: UIView {
     // MARK: - State
     private var cancellables = Set<AnyCancellable>()
     private var retweetLoadTask: Task<Void, Never>?
-    private var currentMenuKey: MenuCacheKey?
-    private var cachedMenu: UIMenu?
     private var currentTweetId: String?
     private weak var currentTweet: Tweet?
     private weak var commentParentTweet: Tweet?
@@ -465,7 +453,7 @@ class TweetCellContentView: UIView {
         headerView.isHidden = unavailable
         avatarView.isHidden = unavailable
         if let commentParentTweet {
-            applyCommentMenuIfNeeded(
+            applyCommentMenu(
                 comment: tweet,
                 parentTweet: commentParentTweet,
                 hproseInstance: hproseInstance
@@ -476,7 +464,7 @@ class TweetCellContentView: UIView {
                 tweetAuthorId: tweet.authorId,
                 allowDeleteAll: allowDeleteAll
             )
-            applyTweetMenuIfNeeded(
+            applyTweetMenu(
                 tweet: tweet,
                 isPinned: isPinned,
                 showDelete: showDelete,
@@ -890,32 +878,16 @@ class TweetCellContentView: UIView {
 
     // MARK: - Menu Creation
 
-    private func applyTweetMenuIfNeeded(tweet: Tweet, isPinned: Bool, showDelete: Bool,
-                                        hproseInstance: HproseInstance) {
-        let showsAdminEdit = Gadget.isResearchAdminUser(hproseInstance.appUser)
-        let key = MenuCacheKey(
-            tweetId: tweet.mid,
-            isPinned: isPinned,
-            showDelete: showDelete,
-            isPrivate: tweet.isPrivate == true,
-            isOwnTweet: tweet.authorId == hproseInstance.appUser.mid,
-            showsAdminEdit: showsAdminEdit,
-            commentParentTweetId: nil
-        )
-
-        if currentMenuKey != key {
-            cachedMenu = createTweetMenu(
+    private func applyTweetMenu(tweet: Tweet, isPinned: Bool, showDelete: Bool,
+                                hproseInstance: HproseInstance) {
+        headerView.setMenu { [weak self] in
+            self?.createTweetMenu(
                 tweet: tweet,
                 isPinned: isPinned,
                 showDelete: showDelete,
-                showsAdminEdit: showsAdminEdit,
+                showsAdminEdit: Gadget.isResearchAdminUser(hproseInstance.appUser),
                 hproseInstance: hproseInstance
             )
-            currentMenuKey = key
-        }
-
-        if let cachedMenu {
-            headerView.setMenu(cachedMenu)
         }
     }
 
@@ -1215,7 +1187,7 @@ class TweetCellContentView: UIView {
         )) ?? tweet
     }
 
-    private func applyCommentMenuIfNeeded(
+    private func applyCommentMenu(
         comment: Tweet,
         parentTweet: Tweet,
         hproseInstance: HproseInstance
@@ -1223,28 +1195,13 @@ class TweetCellContentView: UIView {
         let canDelete = comment.authorId == hproseInstance.appUser.mid
             || parentTweet.authorId == hproseInstance.appUser.mid
             || Gadget.isResearchAdminUser(hproseInstance.appUser)
-        let key = MenuCacheKey(
-            tweetId: comment.mid,
-            isPinned: false,
-            showDelete: canDelete,
-            isPrivate: comment.isPrivate == true,
-            isOwnTweet: comment.authorId == hproseInstance.appUser.mid,
-            showsAdminEdit: false,
-            commentParentTweetId: parentTweet.mid
-        )
-
-        if currentMenuKey != key {
-            cachedMenu = createCommentMenu(
+        headerView.setMenu { [weak self] in
+            self?.createCommentMenu(
                 comment: comment,
                 parentTweet: parentTweet,
                 canDelete: canDelete,
                 hproseInstance: hproseInstance
             )
-            currentMenuKey = key
-        }
-
-        if let cachedMenu {
-            headerView.setMenu(cachedMenu)
         }
     }
 
@@ -1347,8 +1304,6 @@ class TweetCellContentView: UIView {
         retweetLoadTask?.cancel()
         retweetLoadTask = nil
         cancellables.removeAll()
-        currentMenuKey = nil
-        cachedMenu = nil
         currentTweetId = nil
         currentTweet = nil
         commentParentTweet = nil

@@ -10,7 +10,9 @@ import Combine
 import SwiftUI
 
 class ImmediateMenuButton: UIButton, UIPopoverPresentationControllerDelegate {
-    var menuActions: [UIAction] = []
+    /// Called on each tap. Tweet fields such as `isPrivate` change without redrawing the
+    /// row, so a menu built earlier could offer the opposite of what it does.
+    var menuActions: () -> [UIAction] = { [] }
 
     override init(frame: CGRect) {
         super.init(frame: frame)
@@ -23,10 +25,11 @@ class ImmediateMenuButton: UIButton, UIPopoverPresentationControllerDelegate {
     }
 
     @objc private func showImmediateMenu() {
-        guard !menuActions.isEmpty, let presenter = nearestViewController else { return }
-        let controller = ImmediateMenuViewController(actions: menuActions)
+        let actions = menuActions()
+        guard !actions.isEmpty, let presenter = nearestViewController else { return }
+        let controller = ImmediateMenuViewController(actions: actions)
         controller.modalPresentationStyle = .popover
-        controller.preferredContentSize = CGSize(width: 210, height: CGFloat(menuActions.count) * 48)
+        controller.preferredContentSize = CGSize(width: 210, height: CGFloat(actions.count) * 48)
         guard let popover = controller.popoverPresentationController else { return }
         popover.sourceView = self
         popover.sourceRect = CGRect(x: bounds.maxX, y: bounds.maxY, width: 1, height: 1)
@@ -102,7 +105,7 @@ private final class ImmediateMenuViewController: UITableViewController {
 }
 
 struct ImmediateMenuButtonView: UIViewRepresentable {
-    let actions: [UIAction]
+    let actions: () -> [UIAction]
 
     func makeUIView(context: Context) -> ImmediateMenuButton {
         let button = ImmediateMenuButton(type: .system)
@@ -195,9 +198,9 @@ class TweetHeaderUIView: UIView {
         headerLabel.trailingAnchor.constraint(equalTo: trailingAnchor).isActive = true
     }
 
-    /// Set the UIMenu for the menu button
-    func setMenu(_ menu: UIMenu) {
-        menuButton.menuActions = menu.children.compactMap { $0 as? UIAction }
+    /// Set the builder that makes the menu each time the button is tapped
+    func setMenu(_ makeMenu: @escaping () -> UIMenu?) {
+        menuButton.menuActions = { makeMenu()?.children.compactMap { $0 as? UIAction } ?? [] }
     }
 
     /// Check if a tap location (in header view's coordinate space) is within the menu button
@@ -352,7 +355,7 @@ class TweetHeaderUIView: UIView {
         currentTweet = nil
         currentTimestampText = ""
         headerLabel.attributedText = nil
-        menuButton.menuActions = []
+        menuButton.menuActions = { [] }
     }
 
     // MARK: - Shared relative-time formatting
