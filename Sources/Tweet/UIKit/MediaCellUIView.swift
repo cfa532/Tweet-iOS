@@ -2470,6 +2470,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             newPlayer.currentItem?.canUseNetworkResourcesForLiveStreamingWhilePaused = true
         }
         hasRenderedFrameForCurrentPlayer = false
+        resetDecodedPlaybackTracking()
         didLogFirstDecodedPlayback = false
         didLogFirstPlaybackProgress = false
         resetPlaybackWatchdogRecoveryState()
@@ -4882,10 +4883,12 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         return seconds(from: snapshot.time) > 0.25
     }
 
+    /// Whether this cell has just seen `player` decode a frame. The shared
+    /// VideoPlaybackSessionStore cannot answer this: it is keyed by media id, so a frame
+    /// decoded by a video's previous player made its replacement look displayable and
+    /// dropped the cover over a still-blank layer.
     private func hasRecentDecodedPlayback(for player: AVPlayer, maxAge: TimeInterval) -> Bool {
-        if let snapshot = decodedPlaybackSnapshot(for: player) {
-            return Date().timeIntervalSince(snapshot.updatedAt) <= maxAge
-        }
+        guard self.player === player else { return false }
         guard lastDecodedPlaybackProgressDate != .distantPast else { return false }
         return Date().timeIntervalSince(lastDecodedPlaybackProgressDate) <= maxAge
     }

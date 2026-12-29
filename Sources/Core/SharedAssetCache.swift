@@ -22,12 +22,10 @@ final class VideoPlaybackSessionStore {
 
     struct DecodedFrameSnapshot {
         let time: CMTime
-        let updatedAt: Date
     }
 
     private struct Session {
         var lastDecodedFrameTime: CMTime?
-        var lastUpdatedAt: Date = .distantPast
     }
 
     private var sessions: [String: Session] = [:]
@@ -41,7 +39,6 @@ final class VideoPlaybackSessionStore {
 
         var session = sessions[mediaID] ?? Session()
         session.lastDecodedFrameTime = time
-        session.lastUpdatedAt = Date()
         sessions[mediaID] = session
     }
 
@@ -59,7 +56,7 @@ final class VideoPlaybackSessionStore {
             return nil
         }
 
-        return DecodedFrameSnapshot(time: time, updatedAt: session.lastUpdatedAt)
+        return DecodedFrameSnapshot(time: time)
     }
 
     func trustedVisibleTime(for mediaID: String, beforeOrAt currentTime: CMTime) -> CMTime? {
