@@ -342,7 +342,26 @@ struct PDFPreviewViewFullScreen: View {
 }
 
 // MARK: - QuickLook PDF Viewer
-struct PDFQuickLookView: UIViewControllerRepresentable {
+/// Sheet content for a downloaded document. QLPreviewController only supplies its own
+/// Done button when UIKit presents it; embedded in a SwiftUI sheet it has none, so the
+/// sheet provides the Close button.
+struct PDFQuickLookView: View {
+    let url: URL
+    @Environment(\.dismiss) private var dismiss
+    
+    var body: some View {
+        NavigationStack {
+            QuickLookController(url: url)
+                .navigationBarTitleDisplayMode(.inline)
+                .appNavigationBarItems(trailing: Button { dismiss() } label: {
+                    Image(systemName: "xmark")
+                        .accessibilityLabel(LocalizedStringKey("Close"))
+                })
+        }
+    }
+}
+
+private struct QuickLookController: UIViewControllerRepresentable {
     let url: URL
     
     func makeUIViewController(context: Context) -> QLPreviewController {
