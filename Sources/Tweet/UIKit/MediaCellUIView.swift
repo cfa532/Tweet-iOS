@@ -964,6 +964,11 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     }
 
     private func hideImageViewImmediately() {
+        // The player layer reports isReadyForDisplay a frame before its picture is on
+        // screen. Leave the cover behind it, or that frame shows the gray backing.
+        if player != nil, !imageView.isHidden, let cover = imageView.image {
+            videoPlayerView.setCoverBehindVideo(cover)
+        }
         imageView.layer.removeAllAnimations()
         imageView.alpha = 1
         imageView.isHidden = true

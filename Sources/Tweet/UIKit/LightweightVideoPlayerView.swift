@@ -22,6 +22,9 @@ class LightweightVideoPlayerView: UIView {
 
     private var player: AVPlayer? {
         didSet {
+            // The cover belongs to the previous player's video. Clear it first:
+            // observeReadyForDisplay can call back synchronously and set a new one.
+            layer.contents = nil
             updateLayerPlayer()
             setupPlayerObserver()
             observeReadyForDisplay()
@@ -153,6 +156,13 @@ class LightweightVideoPlayerView: UIView {
 
     func setVideoGravity(_ gravity: AVLayerVideoGravity) {
         playerLayer?.videoGravity = gravity
+    }
+
+    /// Draw `cover` behind the player layer, which is transparent until its first frame
+    /// is composited. Cropped to fill, like the feed's cover image and video gravity.
+    func setCoverBehindVideo(_ cover: UIImage) {
+        layer.contentsGravity = .resizeAspectFill
+        layer.contents = cover.cgImage
     }
 }
 
