@@ -85,14 +85,17 @@ private final class ImmediateMenuViewController: UITableViewController {
         cell.backgroundColor = XTheme.secondaryBackground
         cell.textLabel?.text = action.title
         cell.imageView?.image = action.image
-        cell.tintColor = action.attributes.contains(.destructive) ? .systemRed : .label
+        let isDisabled = action.attributes.contains(.disabled)
+        cell.tintColor = isDisabled ? .tertiaryLabel
+            : action.attributes.contains(.destructive) ? .systemRed : .label
         cell.textLabel?.textColor = cell.tintColor
+        if isDisabled { cell.imageView?.tintColor = .tertiaryLabel }
         cell.selectionStyle = .default
         let selectedBackground = UIView()
         selectedBackground.backgroundColor = XTheme.border.withAlphaComponent(0.35)
         cell.selectedBackgroundView = selectedBackground
-        cell.isUserInteractionEnabled = !action.attributes.contains(.disabled)
-        cell.accessibilityTraits = action.attributes.contains(.destructive) ? [.button] : [.button]
+        cell.isUserInteractionEnabled = !isDisabled
+        cell.accessibilityTraits = isDisabled ? [.button, .notEnabled] : [.button]
         return cell
     }
 

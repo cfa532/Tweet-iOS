@@ -215,6 +215,7 @@
 "Public" = "公开";
 "Make Public" = "设为公开";
 "Make Private" = "设为私密";
+"Updating..." = "更新中...";
 "Tweet set to private" = "推文已设为私密";
 "Tweet set to public" = "推文已设为公开";
 "Failed to update privacy setting" = "隐私设置更新失败";

@@ -699,9 +699,9 @@ struct TweetMenu: View {
             })
         }
         if tweet.authorId == appUser.mid {
-            let privacyTitle = tweet.isPrivate == true ? NSLocalizedString("Make Public", comment: "Menu item") : NSLocalizedString("Make Private", comment: "Menu item")
-            actions.append(UIAction(title: privacyTitle, image: UIImage(systemName: tweet.isPrivate == true ? "globe" : "lock")) { _ in
-                togglePrivacy()
+            actions.append(PrivacyAction.menuItem(for: tweet) {
+                guard requireAuthenticatedForWrite() else { return }
+                PrivacyAction.toggle(tweet)
             })
         }
         if showDeleteButton {
@@ -764,24 +764,6 @@ struct TweetMenu: View {
         }
     }
 
-    private func togglePrivacy() {
-        guard requireAuthenticatedForWrite() else { return }
-        Task {
-            let isPrivate: Bool
-            do {
-                isPrivate = try await hproseInstance.toggleTweetPrivacy(tweetId: tweet.mid)
-            } catch {
-                reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
-                return
-            }
-            await MainActor.run {
-                tweet.isPrivate = isPrivate
-                TweetCacheManager.shared.saveTweet(tweet, userId: tweet.authorId)
-                NotificationCenter.default.post(name: .tweetPrivacyChanged, object: nil, userInfo: ["tweetId": tweet.mid])
-            }
-        }
-    }
-    
     var body: some View {
         ZStack(alignment: .topTrailing) {
             if false {

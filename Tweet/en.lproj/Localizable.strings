@@ -247,6 +247,7 @@
 "Public" = "Public";
 "Make Public" = "Make Public";
 "Make Private" = "Make Private";
+"Updating..." = "Updating...";
 "Tweet set to private" = "Tweet set to private";
 "Tweet set to public" = "Tweet set to public";
 "Failed to update privacy setting" = "Failed to update privacy setting";

@@ -212,6 +212,7 @@
 "Public" = "公開";
 "Make Public" = "公開にする";
 "Make Private" = "プライベートにする";
+"Updating..." = "更新中...";
 "Tweet set to private" = "ツイートをプライベートに設定しました";
 "Tweet set to public" = "ツイートを公開に設定しました";
 "Failed to update privacy setting" = "プライバシー設定の更新に失敗しました";

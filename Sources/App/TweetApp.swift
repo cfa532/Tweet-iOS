@@ -205,6 +205,47 @@ func reportWriteFailure(_ message: String) {
     GlobalErrorAlert.shared.present(message)
 }
 
+/// The one privacy action behind the "…" menus of feed rows and the tweet screen.
+/// The server flips its stored value on every request, so a second tap made while the first
+/// is still waiting would undo it. Until the reply arrives the menu item is disabled.
+@MainActor
+enum PrivacyAction {
+    private static var updating: Set<MimeiId> = []
+
+    static func menuItem(for tweet: Tweet, onSelect: @escaping () -> Void) -> UIAction {
+        if updating.contains(tweet.mid) {
+            return UIAction(
+                title: NSLocalizedString("Updating...", comment: "Menu item while a privacy change is waiting for the server"),
+                image: MenuSymbol.image("hourglass"),
+                attributes: .disabled
+            ) { _ in }
+        }
+        let isPrivate = tweet.isPrivate == true
+        return UIAction(
+            title: isPrivate
+                ? NSLocalizedString("Make Public", comment: "Menu item")
+                : NSLocalizedString("Make Private", comment: "Menu item"),
+            image: MenuSymbol.image(isPrivate ? "globe" : "lock")
+        ) { _ in onSelect() }
+    }
+
+    static func toggle(_ tweet: Tweet) {
+        guard updating.insert(tweet.mid).inserted else { return }
+        Task {
+            defer { updating.remove(tweet.mid) }
+            do {
+                tweet.isPrivate = try await HproseInstance.shared.toggleTweetPrivacy(tweetId: tweet.mid)
+            } catch {
+                print("Privacy toggle failed: \(error)")
+                reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
+                return
+            }
+            TweetCacheManager.shared.saveTweet(tweet, userId: tweet.authorId)
+            NotificationCenter.default.post(name: .tweetPrivacyChanged, object: nil, userInfo: ["tweetId": tweet.mid])
+        }
+    }
+}
+
 /// The one follow action behind every Follow button (the profile header and user-list rows).
 /// Screens keep only their button state; this sets the follow on the server, then updates the
 /// signed-in user's followingList and following count, the target's fansList and followers

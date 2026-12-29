@@ -1076,35 +1076,13 @@ class TweetCellContentView: UIView {
         }
 
         if tweet.authorId == hproseInstance.appUser.mid {
-            // Privacy Toggle
-            let privacyTitle = tweet.isPrivate == true ?
-                NSLocalizedString("Make Public", comment: "Menu item") :
-                NSLocalizedString("Make Private", comment: "Menu item")
-            let privacyIcon = tweet.isPrivate == true ? "globe" : "lock"
-            let privacyAction = UIAction(title: privacyTitle, image: MenuSymbol.image(privacyIcon)) { [weak self] _ in
+            actions.append(PrivacyAction.menuItem(for: tweet) { [weak self] in
                 guard !hproseInstance.appUser.isGuest else {
                     self?.onShowLogin?()
                     return
                 }
-                Task {
-                    do {
-                        let newPrivacy = try await hproseInstance.toggleTweetPrivacy(tweetId: tweet.mid)
-                        await MainActor.run {
-                            tweet.isPrivate = newPrivacy
-                            TweetCacheManager.shared.saveTweet(tweet, userId: tweet.authorId)
-                            NotificationCenter.default.post(
-                                name: .tweetPrivacyChanged,
-                                object: nil,
-                                userInfo: ["tweetId": tweet.mid]
-                            )
-                        }
-                    } catch {
-                        print("Privacy toggle failed: \(error)")
-                        reportWriteFailure(NSLocalizedString("Failed to update privacy setting", comment: "Error message when privacy toggle fails"))
-                    }
-                }
-            }
-            actions.append(privacyAction)
+                PrivacyAction.toggle(tweet)
+            })
         }
 
         // Delete — shown for own tweets, or for any tweet when allowDeleteAll is true (main feed)
