@@ -4343,7 +4343,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                             self.videoPlayerView.onReadyForDisplay = { [weak self] in
                                 guard let self, self.imageView.image == nil else { return }
                                 self.hasRenderedFrameForCurrentPlayer = true
-                                self.preserveFrameToCache()
+                                self.capturePlayerFrameAsCoverIfPossible()
                                 if self.videoCellState == .playerReady || self.videoCellState == .playerLoading {
                                     self.transitionTo(self.videoCellState)
                                 }
