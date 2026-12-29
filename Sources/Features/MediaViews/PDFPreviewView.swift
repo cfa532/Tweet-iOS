@@ -356,7 +356,15 @@ struct PDFQuickLookView: View {
                 .appNavigationBarItems(trailing: Button { dismiss() } label: {
                     Image(systemName: "xmark")
                         .accessibilityLabel(LocalizedStringKey("Close"))
-                })
+                }
+                #if targetEnvironment(macCatalyst)
+                // Override the prominent style Mac sheets give the trailing action;
+                // match the neutral round button iOS draws in the toolbar.
+                .buttonStyle(.bordered)
+                .buttonBorderShape(.circle)
+                .tint(.primary)
+                #endif
+                )
         }
     }
 }
