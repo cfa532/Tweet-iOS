@@ -29,6 +29,7 @@ struct CommentNavigation: @MainActor Hashable {
 @available(iOS 16.0, *)
 struct CommentDetailViewWithParent: View {
     @ObservedObject var comment: Tweet
+    @Binding var navigationPath: NavigationPath
     @State private var parentTweet: Tweet?
     @State private var isLoading = true
     @EnvironmentObject private var hproseInstance: HproseInstance
@@ -37,7 +38,7 @@ struct CommentDetailViewWithParent: View {
     var body: some View {
         Group {
             if let parentTweet = parentTweet {
-                CommentDetailView(comment: comment, parentTweet: parentTweet)
+                CommentDetailView(comment: comment, parentTweet: parentTweet, navigationPath: $navigationPath)
             } else if isLoading {
                 ProgressView("Loading...")
                     .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -102,6 +103,7 @@ struct CommentDetailViewWithParent: View {
 struct CommentDetailView: View {
     @ObservedObject var comment: Tweet
     @ObservedObject var parentTweet: Tweet
+    @Binding private var navigationPath: NavigationPath
     @State private var showBrowser = false
     @State private var selectedMediaIndex = 0
     @State private var showLoginSheet = false
@@ -130,7 +132,8 @@ struct CommentDetailView: View {
     @EnvironmentObject private var hproseInstance: HproseInstance
     @Environment(\.dismiss) private var dismiss
     
-    init(comment: Tweet, parentTweet: Tweet) {
+    init(comment: Tweet, parentTweet: Tweet, navigationPath: Binding<NavigationPath>) {
+        self._navigationPath = navigationPath
         self.comment = comment
         self.parentTweet = parentTweet
     }
@@ -530,7 +533,7 @@ struct CommentDetailView: View {
                     comment: reply,
                     isInProfile: false,
                     onAvatarTap: nil, // NavigationLink will be handled inside CommentItemView
-                    linkToComment: true // Enable NavigationLink wrapping
+                    onTap: { navigationPath.append(CommentNavigation(comment: $0, parentTweet: comment)) }
                 )
             }
         )

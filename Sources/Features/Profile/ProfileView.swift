@@ -13,7 +13,6 @@ struct ProfileView: View {
     @Environment(\.dismiss) private var dismiss
     
     /// Navigation state
-    @State private var selectedUserForNavigation: User? = nil
     @State private var userListDestination: UserListDestination? = nil
     
     @State private var userListType: UserListType = .FOLLOWER
@@ -206,9 +205,6 @@ struct ProfileView: View {
             .onReceive(NotificationCenter.default.publisher(for: .tweetPinStatusChanged)) { notification in
                 handlePinStatusChanged(notification: notification)
             }
-            .navigationDestination(item: $selectedUserForNavigation) { user in
-                userDestinationView(for: user)
-            }
             .onChange(of: navigationPath.count) { oldCount, newCount in
                 print("🟣 [ProfileView] navigationPath.count changed from \(oldCount) to \(newCount) - user: \(user.username ?? "nil")")
             }
@@ -235,22 +231,6 @@ struct ProfileView: View {
                 let animated = notification.userInfo?["animated"] as? Bool ?? false
                 postNavigationVisibilityNotification(isVisible: true, animated: animated)
             }
-    }
-    
-    @ViewBuilder
-    private func userDestinationView(for user: User) -> some View {
-        // Navigate to user's profile when avatar is tapped from favorites/bookmarks
-        let _ = print("🟢 [ProfileView] navigationDestination(selectedUser) TRIGGERED - navigating to user: \(user.username ?? "nil"), mid: \(user.mid)")
-        ProfileView(
-            user: user,
-            onLogout: onLogout,
-            navigationPath: $navigationPath,
-            onShowLogin: onShowLogin,
-            onShowToast: onShowToast
-        )
-        .onAppear {
-            print("🟢 [ProfileView] NEW user profile appeared: \(user.username ?? "nil")")
-        }
     }
     
     private func handleSheetDismiss() {
@@ -326,7 +306,7 @@ struct ProfileView: View {
                         if tappedUser.mid == user.mid {
                             scrollToTop()
                         } else {
-                            selectedUserForNavigation = tappedUser
+                            navigationPath.append(tappedUser)
                         }
                     },
                     onProfileRefresh: {

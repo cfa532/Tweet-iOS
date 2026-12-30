@@ -28,6 +28,7 @@ struct CommentListUIKitView<Header: View>: View {
     var isLoading: Bool = false
     let commentsVideoCoordinator: CommentsVideoPlaybackCoordinator
     let onAvatarTap: (User) -> Void
+    let onCommentTap: (Tweet) -> Void
     let onShowLogin: () -> Void
     let onShowToast: (String, Bool) -> Void
 
@@ -67,13 +68,7 @@ struct CommentListUIKitView<Header: View>: View {
             onAvatarTap: onAvatarTap,
             onShowLogin: onShowLogin,
             onShowToast: onShowToast,
-            onCommentTap: { comment in
-                NotificationCenter.default.post(
-                    name: NSNotification.Name("NavigateToCommentDetail"),
-                    object: nil,
-                    userInfo: ["comment": comment, "parentTweet": parentTweet]
-                )
-            }
+            onCommentTap: onCommentTap
         )
         .task(id: parentTweet.mid) {
             guard loadedParentTweetId != parentTweet.mid else { return }

@@ -99,13 +99,6 @@ struct HomeView: View {
                 await HproseInstance.shared.initialize()
             }
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSNotification.Name("NavigateToCommentDetail"))) { notification in
-            if let comment = notification.userInfo?["comment"] as? Tweet,
-               let parentTweet = notification.userInfo?["parentTweet"] as? Tweet {
-                let commentNav = CommentNavigation(comment: comment, parentTweet: parentTweet)
-                navigationPath.append(commentNav)
-            }
-        }
         .onReceive(NotificationCenter.default.publisher(for: .showBarsAfterScrollEnd)) { notification in
             // Show bars WITHOUT animation so the frame change is instant.
             // TweetTableViewController compensates contentOffset in viewDidLayoutSubviews.

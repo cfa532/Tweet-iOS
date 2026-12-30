@@ -14,7 +14,6 @@ struct CommentItemView: View {
     var isInProfile: Bool = false
     var onAvatarTap: ((User) -> Void)? = nil
     var onTap: ((Tweet) -> Void)? = nil
-    var linkToComment: Bool = false // Enable NavigationLink for the comment
     var commentsVM: CommentsViewModel? = nil
     var backgroundColor: Color = XTheme.backgroundColor
     @State private var isVisible = false
@@ -65,19 +64,7 @@ struct CommentItemView: View {
                     enableTap: true, // Always enable tap for proper gesture recognition
                     isVisible: isVisible,
                     cellTweetId: parentTweet.mid,
-                    onTweetBodyTap: {
-                        if linkToComment {
-                            // Navigate to comment detail by posting notification
-                            NotificationCenter.default.post(
-                                name: NSNotification.Name("NavigateToCommentDetail"),
-                                object: nil,
-                                userInfo: ["comment": comment, "parentTweet": parentTweet]
-                            )
-                        } else if let callback = onTap {
-                            // Handle tap via callback when using callback approach
-                            callback(comment)
-                        }
-                    }
+                    onTweetBodyTap: { onTap?(comment) }
                 )
                 
                 TweetActionBarRepresentable(
@@ -92,16 +79,9 @@ struct CommentItemView: View {
         .padding(.vertical)
         .padding(.horizontal, 16)
         .background(backgroundColor)
-        .if(linkToComment) { view in
+        .if(onTap != nil) { view in
             view.contentShape(Rectangle())
-                .onTapGesture {
-                    // Navigate to comment detail by posting notification
-                    NotificationCenter.default.post(
-                        name: NSNotification.Name("NavigateToCommentDetail"),
-                        object: nil,
-                        userInfo: ["comment": comment, "parentTweet": parentTweet]
-                    )
-                }
+                .onTapGesture { onTap?(comment) }
         }
     }
 }

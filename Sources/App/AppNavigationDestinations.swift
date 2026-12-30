@@ -3,6 +3,11 @@ import SwiftUI
 /// Central registration for `NavigationStack` destinations that `ProfileView` and nested flows push
 /// (`User`, `UserListDestination`, `TweetListDestination`, `CommentNavigation`, `Tweet`).
 /// Attach this once per stack (Home, Search, Chat, …) so new tabs cannot forget a destination type.
+///
+/// Each stack has exactly one path, and every push goes onto it: screens append a value rather
+/// than declaring their own `navigationDestination(item:)` or holding a private path. A screen
+/// given any other path appends to something no stack displays, and its taps do nothing. The
+/// path is an explicit parameter, not an environment value, so forgetting it fails to compile.
 struct AppNavigationDestinationsModifier: ViewModifier {
     @Binding var navigationPath: NavigationPath
     var onShowLogin: (() -> Void)?
@@ -42,15 +47,15 @@ struct AppNavigationDestinationsModifier: ViewModifier {
                 )
             }
             .navigationDestination(for: CommentNavigation.self) { commentNav in
-                CommentDetailView(comment: commentNav.comment, parentTweet: commentNav.parentTweet)
+                CommentDetailView(comment: commentNav.comment, parentTweet: commentNav.parentTweet, navigationPath: $navigationPath)
             }
             .navigationDestination(for: Tweet.self) { tweet in
                 if tweet.originalTweetId != nil,
                    (tweet.content?.isEmpty ?? true),
                    (tweet.attachments?.isEmpty ?? true) {
-                    CommentDetailViewWithParent(comment: tweet)
+                    CommentDetailViewWithParent(comment: tweet, navigationPath: $navigationPath)
                 } else {
-                    TweetDetailView(tweet: tweet)
+                    TweetDetailView(tweet: tweet, navigationPath: $navigationPath)
                 }
             }
     }

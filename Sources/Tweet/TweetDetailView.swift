@@ -1464,9 +1464,9 @@ struct TweetDetailView: View {
     @State private var currentCommentsParentTweetId = ""
     @State private var initialLoadParentTweetId = ""
     @State private var hasFinishedInitialTweetLoad = false
-    @State private var selectedEmbeddedTweetForNavigation: Tweet?
-    @State private var selectedCommentUserForNavigation: User?
-    @State private var commentProfileNavigationPath = NavigationPath()
+    /// Path of the stack this view is pushed on. Profiles and quoted tweets opened from
+    /// here are appended to it, so whatever they push in turn lands on the same stack.
+    @Binding private var navigationPath: NavigationPath
 
     // Bottom navigation bar scroll tracking
     @State private var isNavigationBarVisible = true
@@ -1545,8 +1545,9 @@ struct TweetDetailView: View {
     @EnvironmentObject private var hproseInstance: HproseInstance
     @Environment(\.dismiss) private var dismiss
     
-    init(tweet: Tweet) {
+    init(tweet: Tweet, navigationPath: Binding<NavigationPath>) {
         self.tweet = tweet
+        self._navigationPath = navigationPath
     }
     
     // Check if this is a retweet or quoted tweet
@@ -1685,28 +1686,6 @@ struct TweetDetailView: View {
         }
         .appSheet(item: $menuShareItems) { data in
             ShareSheetView(items: data.items)
-        }
-        .navigationDestination(item: $selectedEmbeddedTweetForNavigation) { embeddedTweet in
-            if embeddedTweet.originalTweetId != nil,
-               (embeddedTweet.content?.isEmpty ?? true),
-               (embeddedTweet.attachments?.isEmpty ?? true) {
-                CommentDetailViewWithParent(comment: embeddedTweet)
-            } else {
-                TweetDetailView(tweet: embeddedTweet)
-            }
-        }
-        .navigationDestination(item: $selectedCommentUserForNavigation) { user in
-            ProfileView(
-                user: user,
-                onLogout: nil,
-                navigationPath: $commentProfileNavigationPath,
-                onShowLogin: { showLoginSheet = true },
-                onShowToast: { message, isError in
-                    toastMessage = message
-                    toastIsError = isError
-                    showToast = true
-                }
-            )
         }
         .overlay(alignment: .top) {
             if showToast {
@@ -2055,7 +2034,7 @@ struct TweetDetailView: View {
         HStack(alignment: .top, spacing: 0) {
             if let user = displayTweet.displayedAuthor {
                 Button {
-                    selectedCommentUserForNavigation = user
+                    navigationPath.append(user)
                 } label: {
                     Avatar(user: user)
                 }
@@ -2156,9 +2135,9 @@ struct TweetDetailView: View {
                         EmbeddedTweetView(
                             tweet: orig,
                             isPinned: false,
-                            onTap: { selectedEmbeddedTweetForNavigation = $0 },
+                            onTap: { navigationPath.append($0) },
                             isEmbedded: true,
-                            onAvatarTapInProfile: { selectedCommentUserForNavigation = $0 },
+                            onAvatarTapInProfile: { navigationPath.append($0) },
                             quotingTweetId: displayTweet.mid
                         )
                     }
@@ -2256,7 +2235,10 @@ struct TweetDetailView: View {
             isLoading: isLoadingComments,
             commentsVideoCoordinator: commentsVideoCoordinator,
             onAvatarTap: { user in
-                selectedCommentUserForNavigation = user
+                navigationPath.append(user)
+            },
+            onCommentTap: { comment in
+                navigationPath.append(CommentNavigation(comment: comment, parentTweet: displayTweet))
             },
             onShowLogin: {
                 showLoginSheet = true
@@ -2688,83 +2670,4 @@ struct TweetDetailView: View {
         )
     }
 
-}
-
-// MARK: - Comment Video Tracking Wrapper
-
-/// Wrapper view that tracks video visibility for comments and coordinates autoplay
-@available(iOS 16.0, *)
-struct CommentVideoTrackingWrapper: View {
-    let parentTweet: Tweet
-    @ObservedObject var comment: Tweet
-    let coordinator: CommentsVideoPlaybackCoordinator
-    let scrollCoordinateSpace: String
-
-    /// Returns the first video attachment in the comment, if any
-    private var videoAttachment: (index: Int, attachment: MimeiFileType)? {
-        guard let attachments = comment.attachments else { return nil }
-        for (index, attachment) in attachments.enumerated() {
-            if attachment.type == .video || attachment.type == .hls_video {
-                return (index, attachment)
-            }
-        }
-        return nil
-    }
-
-    var body: some View {
-        CommentItemView(
-            parentTweet: parentTweet,
-            comment: comment,
-            isInProfile: false,
-            onAvatarTap: nil,
-            linkToComment: true
-        )
-        .background(
-            // Only track visibility if the comment has video attachments
-            Group {
-                if let video = videoAttachment {
-                    GeometryReader { geometry in
-                        Color.clear
-                            .onAppear {
-                                updateVisibility(geometry: geometry, videoInfo: video)
-                            }
-                            .onChange(of: geometry.frame(in: .named(scrollCoordinateSpace))) { _, _ in
-                                updateVisibility(geometry: geometry, videoInfo: video)
-                            }
-                    }
-                }
-            }
-        )
-        .onDisappear {
-            if videoAttachment != nil {
-                coordinator.reportVideoNotVisible(commentId: comment.mid)
-            }
-        }
-    }
-
-    private func updateVisibility(geometry: GeometryProxy, videoInfo: (index: Int, attachment: MimeiFileType)) {
-        let frame = geometry.frame(in: .named(scrollCoordinateSpace))
-        let screenBounds = UIScreen.main.bounds
-
-        // Calculate how much of the comment is visible
-        let visibleTop = max(frame.minY, 0)
-        let visibleBottom = min(frame.maxY, screenBounds.height)
-        let visibleHeight = max(0, visibleBottom - visibleTop)
-        let totalHeight = frame.height
-
-        let visibilityRatio = totalHeight > 0 ? visibleHeight / totalHeight : 0
-
-        if visibilityRatio > 0 {
-            coordinator.reportVideoVisible(
-                commentId: comment.mid,
-                outerTweetId: parentTweet.mid,
-                videoMid: videoInfo.attachment.mid,
-                attachmentIndex: videoInfo.index,
-                visibilityRatio: visibilityRatio,
-                yPosition: frame.minY
-            )
-        } else {
-            coordinator.reportVideoNotVisible(commentId: comment.mid)
-        }
-    }
 }
