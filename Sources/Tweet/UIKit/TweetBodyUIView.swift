@@ -80,6 +80,9 @@ class TweetBodyUIView: UIView {
     /// The observed tweet changed after initial configuration and may need a new row height.
     /// Kept separate from `onContentExpanded`, which represents a user tapping "More...".
     var onContentDidChangeHeightAsync: (() -> Void)?
+    /// An on-screen grid with a video was rebuilt for the same tweet. The new cells start
+    /// invisible and without a player, so the feed must run its visibility pass again.
+    var onVisibleVideoGridRebuilt: (() -> Void)?
     /// Per-feed video coordinator (set by TweetCellContentView)
     weak var videoCoordinator: VideoPlaybackCoordinator?
     var cellHorizontalPadding: CGFloat = 16 {
@@ -414,6 +417,13 @@ class TweetBodyUIView: UIView {
         let wasVisibleGridRebuiltInPlace = !isMediaContextUnchanged
             && currentTweetId == tweet.mid
             && mediaGridView.isGridVisible
+        // Includes the old attachments: a removed video may be the one that was playing.
+        let didRebuildVisibleVideoGrid = wasVisibleGridRebuiltInPlace
+            && [bodyRenderSignature, newBodyRenderSignature].contains { signature in
+                signature?.attachments?.contains {
+                    $0.type == MediaType.video.rawValue || $0.type == MediaType.hls_video.rawValue
+                } == true
+            }
 
         currentTweetId = tweet.mid
         currentCellTweetId = cellTweetId
@@ -486,8 +496,8 @@ class TweetBodyUIView: UIView {
             )
 
             // Put back the visibility the rebuild cleared, and start the image loads the
-            // next scroll pass would have started. Videos are left to the coordinator,
-            // which owns autoplay.
+            // next scroll pass would have started. Videos wait for the feed's pass, which
+            // onVisibleVideoGridRebuilt requests below, because the coordinator owns autoplay.
             if wasVisibleGridRebuiltInPlace {
                 mediaGridView.isGridVisible = true
                 mediaGridView.markImageCellsVisibleIfNeeded()
@@ -552,6 +562,10 @@ class TweetBodyUIView: UIView {
             documentContainerView.isHidden = true
             documentHostingController?.rootView = AnyView(EmptyView())
         }
+
+        if didRebuildVisibleVideoGrid {
+            onVisibleVideoGridRebuilt?()
+        }
     }
 
     func prepareForReuse() {
@@ -573,6 +587,7 @@ class TweetBodyUIView: UIView {
         onTweetBodyTap = nil
         onContentExpanded = nil
         onContentDidChangeHeightAsync = nil
+        onVisibleVideoGridRebuilt = nil
         mediaGridView.prepareForReuse()
         audioContainerHeightConstraint.isActive = false
         audioContainerView.isHidden = true

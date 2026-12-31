@@ -18,6 +18,8 @@ class TweetTableViewCell: UITableViewCell {
 
     var onContentExpanded: (() -> Void)?
     var onContentDidChangeHeightAsync: (() -> Void)?
+    /// See TweetBodyUIView.onVisibleVideoGridRebuilt.
+    var onVisibleVideoGridRebuilt: (() -> Void)?
 
     // Padding constraints (updated per-configure to match list-level padding)
     private var leadingConstraint: NSLayoutConstraint!
@@ -122,6 +124,7 @@ class TweetTableViewCell: UITableViewCell {
             guard let self else { return }
             self.onContentDidChangeHeightAsync?()
         }
+        tweetContentView.onVisibleVideoGridRebuilt = { [weak self] in self?.onVisibleVideoGridRebuilt?() }
 
         tweetContentView.configure(
             tweet: tweet,
@@ -139,6 +142,7 @@ class TweetTableViewCell: UITableViewCell {
         super.prepareForReuse()
         onContentExpanded = nil
         onContentDidChangeHeightAsync = nil
+        onVisibleVideoGridRebuilt = nil
         tweetContentView.onContentDidChangeHeightAsync = nil
         currentTweetId = nil
         tweetContentView.prepareForReuse()

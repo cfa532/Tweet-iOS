@@ -144,6 +144,8 @@ class TweetCellContentView: UIView {
     var onContentExpanded: (() -> Void)?
     /// Called when async content loads and may have changed cell height (retweet/embedded tweet).
     var onContentDidChangeHeightAsync: (() -> Void)?
+    /// See TweetBodyUIView.onVisibleVideoGridRebuilt.
+    var onVisibleVideoGridRebuilt: (() -> Void)?
 
     // MARK: - Init
 
@@ -446,6 +448,7 @@ class TweetCellContentView: UIView {
         bodyView.onContentDidChangeHeightAsync = { [weak self] in
             self?.onContentDidChangeHeightAsync?()
         }
+        bodyView.onVisibleVideoGridRebuilt = { [weak self] in self?.onVisibleVideoGridRebuilt?() }
 
         separatorView.alpha = commentParentTweet == nil ? 0.45 : 0.7
         separatorView.isHidden = isLastItem
@@ -1304,5 +1307,6 @@ class TweetCellContentView: UIView {
         onShowToast = nil
         onContentExpanded = nil
         onContentDidChangeHeightAsync = nil
+        onVisibleVideoGridRebuilt = nil
     }
 }
