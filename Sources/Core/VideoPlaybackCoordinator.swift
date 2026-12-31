@@ -513,6 +513,26 @@ class VideoPlaybackCoordinator: ObservableObject {
         mediaCellDelegates.removeValue(forKey: identifier)
     }
 
+    /// An edit moved a video to another attachment index, which is part of its identifier.
+    /// Carry its playback state over so the current primary keeps playing.
+    func moveDelegate(_ delegate: MediaCellDelegate & AnyObject, from oldIdentifier: String, to newIdentifier: String) {
+        // Another moved cell may already have taken the old identifier.
+        if (self.delegate(forIdentifier: oldIdentifier) as AnyObject?) === delegate {
+            unregisterDelegate(forIdentifier: oldIdentifier)
+        }
+        if primaryVideoId == oldIdentifier { primaryVideoId = newIdentifier }
+        if currentlyPlayingVideoIds.remove(oldIdentifier) != nil {
+            currentlyPlayingVideoIds.insert(newIdentifier)
+        }
+        if finishedPrimaryIdentifier == oldIdentifier { finishedPrimaryIdentifier = newIdentifier }
+        if failedPrimaryIdentifier == oldIdentifier { failedPrimaryIdentifier = newIdentifier }
+        if VideoStateCache.shared.isVideoFinished(oldIdentifier) {
+            VideoStateCache.shared.clearVideoFinished(oldIdentifier)
+            VideoStateCache.shared.markVideoFinished(identifier: newIdentifier)
+        }
+        registerDelegate(delegate, forIdentifier: newIdentifier)
+    }
+
     private func delegate(forIdentifier identifier: String) -> MediaCellDelegate? {
         guard let wrapper = mediaCellDelegates[identifier] else { return nil }
         guard let delegate = wrapper.delegate else {

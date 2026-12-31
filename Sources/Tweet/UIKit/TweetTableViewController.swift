@@ -2723,13 +2723,10 @@ class TweetTableViewController: UITableViewController {
         }
 
         // An edit can add, remove or reorder videos, so refresh the coordinator's list
-        // before showing the rebuilt video cells and resuming the primary. Without this
-        // they stay grey: the visibility pass otherwise runs only on scroll or list changes.
+        // before showing the new video cells. Without this they stay grey: the visibility
+        // pass otherwise runs only on scroll or list changes.
         cell.onVisibleVideoGridRebuilt = { [weak self] in
-            guard let self else { return }
-            self.videoCoordinator.buildVideoList(from: self.tweets, pinnedTweets: self.pinnedTweets) { [weak self] in
-                self?.refreshVisiblePlaybackAfterProgrammaticListChange(reason: "videoGridRebuilt")
-            }
+            self?.rebuildVideoListAndRefreshVisibility(reason: "attachmentsEdited")
         }
 
         return cell

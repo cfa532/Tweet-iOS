@@ -126,6 +126,12 @@ class MediaGridUIView: UIView {
             }
             return
         }
+        // After an edit, a cell whose media is still displayed is kept, so a playing video
+        // carries on instead of losing its player and cover.
+        let isSameRow = currentTweetId == tweet.mid
+            && self.cellTweetId == cellTweetId
+            && self.isEmbedded == isEmbedded
+        let previousAttachments = isSameRow ? self.attachments : []
         currentTweetId = tweet.mid
         self.parentTweet = tweet
         self.attachments = attachments
@@ -143,14 +149,11 @@ class MediaGridUIView: UIView {
 
         // Reuse cells (max 4 shown) - frames will be set in layoutSubviews()
         let displayCount = min(attachments.count, 4)
-        prepareReusableCells(displayCount: displayCount)
+        prepareReusableCells(displayCount: displayCount, previousAttachments: previousAttachments)
 
         for i in 0..<displayCount {
             let cellView = cellViews[i]
             cellView.videoCoordinator = videoCoordinator
-            // Frame will be set in layoutSubviews when actual width is known
-            cellView.frame = .zero
-
             // Aspect ratio will be updated in layoutSubviews with correct dimensions
             cellView.configure(
                 parentTweet: tweet,
@@ -584,24 +587,42 @@ class MediaGridUIView: UIView {
 
     // MARK: - Cleanup
 
-    private func prepareReusableCells(displayCount: Int) {
+    /// Orders `cellViews` to match `attachments`. Cells already showing one of them move to
+    /// its new position untouched; the rest are reset, with frames set in layoutSubviews.
+    private func prepareReusableCells(displayCount: Int, previousAttachments: [MimeiFileType]) {
         moreLabelOverlay?.removeFromSuperview()
         moreLabelOverlay = nil
         moreLabel = nil
 
-        while cellViews.count < displayCount {
-            let cell = MediaCellUIView()
-            cell.frame = .zero
-            cell.isHidden = true
-            addSubview(cell)
-            cellViews.append(cell)
+        var showing = Array(zip(previousAttachments, cellViews))
+        let keptCells: [MediaCellUIView?] = attachments.prefix(displayCount).map { attachment in
+            guard let match = showing.firstIndex(where: {
+                $0.0.mid == attachment.mid && $0.0.type == attachment.type
+            }) else { return nil }
+            return showing.remove(at: match).1
         }
 
-        for (index, cell) in cellViews.enumerated() {
+        var resetCells = cellViews.filter { cell in !keptCells.contains { $0 === cell } }
+        for cell in resetCells {
+            // Releases a removed video's player and visibility marks before the reset.
+            cell.setVisible(false)
             cell.prepareForReuse()
             cell.frame = .zero
-            cell.isHidden = index >= displayCount
+            cell.isHidden = true
         }
+
+        let displayed = keptCells.map { kept -> MediaCellUIView in
+            if let kept { return kept }
+            if !resetCells.isEmpty {
+                let cell = resetCells.removeFirst()
+                cell.isHidden = false
+                return cell
+            }
+            let cell = MediaCellUIView()
+            addSubview(cell)
+            return cell
+        }
+        cellViews = displayed + resetCells
     }
 
     /// Updates per-media visibility.

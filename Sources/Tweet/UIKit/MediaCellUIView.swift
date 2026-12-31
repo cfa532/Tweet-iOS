@@ -1174,15 +1174,35 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         // Skip full teardown/rebuild if same attachment — just update aspect ratio.
         // MediaGridUIView.layoutSubviews() re-calls configure() to pass the real aspect ratio
         // after the placeholder 1.0; without this guard we'd destroy and recreate the player.
+        // An edit can also move this cell's media to another index (see
+        // MediaGridUIView.prepareReusableCells); it keeps its player under a new identifier.
         if self.parentTweet?.mid == parentTweet.mid,
-           self.attachmentIndex == attachmentIndex,
-           self.attachment != nil {
+           let attachment = self.attachment,
+           self.attachmentIndex == attachmentIndex
+            || parentTweet.attachments?[safe: attachmentIndex]?.mid == attachment.mid {
+            let previousIdentifier = videoIdentifier
+            let wasSingleMedia = self.isSingleMedia
+            self.parentTweet = parentTweet
+            self.attachmentIndex = attachmentIndex
             self.aspectRatio = aspectRatio
             self.isEmbeddedMedia = isEmbedded
             self.shouldAcquirePlayer = shouldAcquirePlayer
             self.cellTweetId = cellTweetId
             self.isSingleMedia = isSingleMedia
             self.parentViewController = parentViewController
+            if isVisible,
+               let previousIdentifier,
+               let identifier = videoIdentifier,
+               identifier != previousIdentifier {
+                (videoCoordinator ?? .shared).moveDelegate(self, from: previousIdentifier, to: identifier)
+            }
+            if isVideoAttachment, wasSingleMedia != isSingleMedia {
+                if isSingleMedia, player != nil {
+                    setupVideoTimer(videoMid: attachment.mid)
+                } else {
+                    timerLabel.isHidden = true
+                }
+            }
             setNeedsLayout()
             return
         }

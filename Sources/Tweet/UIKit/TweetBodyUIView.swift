@@ -80,8 +80,8 @@ class TweetBodyUIView: UIView {
     /// The observed tweet changed after initial configuration and may need a new row height.
     /// Kept separate from `onContentExpanded`, which represents a user tapping "More...".
     var onContentDidChangeHeightAsync: (() -> Void)?
-    /// An on-screen grid with a video was rebuilt for the same tweet. The new cells start
-    /// invisible and without a player, so the feed must run its visibility pass again.
+    /// An on-screen grid with a video changed its attachments for the same tweet. New cells
+    /// start invisible and without a player, so the feed must run its visibility pass again.
     var onVisibleVideoGridRebuilt: (() -> Void)?
     /// Per-feed video coordinator (set by TweetCellContentView)
     weak var videoCoordinator: VideoPlaybackCoordinator?
@@ -411,8 +411,13 @@ class TweetBodyUIView: UIView {
             && currentCellTweetId == cellTweetId
             && currentIsEmbedded == isEmbedded
             && bodyRenderSignature?.attachments == newBodyRenderSignature.attachments
-        // Same tweet, but its attachments really did change, so the grid has to be rebuilt.
-        // Remember that it was on screen: the rebuild resets `isGridVisible`, and the feed
+        // Same row, but its attachments really did change. MediaGridUIView.configure keeps
+        // the cells whose media survives, so the grid must not be torn down first.
+        let isSameRowEdited = !isMediaContextUnchanged
+            && currentTweetId == tweet.mid
+            && currentCellTweetId == cellTweetId
+            && currentIsEmbedded == isEmbedded
+        // Remember that it was on screen: a teardown resets `isGridVisible`, and the feed
         // only re-runs its visibility pass while scrolling.
         let wasVisibleGridRebuiltInPlace = !isMediaContextUnchanged
             && currentTweetId == tweet.mid
@@ -438,7 +443,7 @@ class TweetBodyUIView: UIView {
         contentLabel.lineBreakMode = .byTruncatingTail
 
         // Clean up media grid and reset document content for reuse
-        if !isMediaContextUnchanged {
+        if !isMediaContextUnchanged, !isSameRowEdited {
             mediaGridView.prepareForReuse()
         }
         audioContainerView.isHidden = true
@@ -522,6 +527,11 @@ class TweetBodyUIView: UIView {
                 contentStack.setCustomSpacing(8, after: contentLabel)
             }
         } else {
+            if isSameRowEdited {
+                // The edit removed all media. The row itself is still on screen.
+                mediaGridView.prepareForReuse()
+                mediaGridView.isGridVisible = wasVisibleGridRebuiltInPlace
+            }
             mediaContainerView.isHidden = true
             captionLabel.isHidden = true
             isCaptionVisible = false
