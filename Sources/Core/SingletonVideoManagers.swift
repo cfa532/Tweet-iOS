@@ -1237,6 +1237,10 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
 
         guard let asset = player?.currentItem?.asset else { return }
         let captureTime = player?.currentTime() ?? .zero
+        let isResumePoint = FeedVideoResumeStore.isResumePoint(
+            captureTime,
+            duration: player?.currentItem?.duration ?? .indefinite
+        )
         let generator = AVAssetImageGenerator(asset: asset)
         generator.appliesPreferredTrackTransform = true
         generator.maximumSize = CGSize(width: 720, height: 720)
@@ -1244,7 +1248,8 @@ final class FullScreenVideoManager: ObservableObject, VideoPlayerLifecycleManage
             guard let cgImage, error == nil else { return }
             let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
-                guard self.transitionPosterMediaID == mediaID else { return }
+                guard self.transitionPosterMediaID == mediaID,
+                      isResumePoint || !VideoFrameExtractor.isMostlyBlank(image) else { return }
                 self.transitionPoster = image
                 SharedAssetCache.shared.updateCachedThumbnail(image, for: mediaID)
             }
@@ -4679,6 +4684,7 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
     }
 
     private func preserveDetailFrameToCache(player: AVPlayer, mediaID: String) {
+        let duration = player.currentItem?.duration ?? .indefinite
         if let item = player.currentItem,
            detailVideoOutputItem === item,
            let output = detailVideoOutput {
@@ -4701,12 +4707,13 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
                 }
                 let width = CVPixelBufferGetWidth(pixelBuffer)
                 let height = CVPixelBufferGetHeight(pixelBuffer)
+                let frameTime = displayTime.isValid ? displayTime : time
                 guard width > 0, height > 0, width < 10000, height < 10000,
                       let image = VideoFrameExtractor.makeDownscaledUIImage(from: pixelBuffer, maxDimension: 720),
-                      !VideoFrameExtractor.isMostlyBlack(image) else {
+                      FeedVideoResumeStore.isResumePoint(frameTime, duration: duration)
+                        || !VideoFrameExtractor.isMostlyBlank(image) else {
                     continue
                 }
-                let frameTime = displayTime.isValid ? displayTime : time
                 VideoPlaybackSessionStore.shared.noteDecodedFrame(mediaID: mediaID, time: frameTime)
                 SharedAssetCache.shared.updateCachedThumbnail(image, for: mediaID)
                 return
@@ -4726,7 +4733,8 @@ final class DetailVideoManager: NSObject, ObservableObject, VideoPlayerLifecycle
             guard result == .succeeded, let cgImage else { return }
             let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
-                guard !VideoFrameExtractor.isMostlyBlack(image) else { return }
+                guard FeedVideoResumeStore.isResumePoint(captureTime, duration: duration)
+                        || !VideoFrameExtractor.isMostlyBlank(image) else { return }
                 VideoPlaybackSessionStore.shared.noteDecodedFrame(mediaID: mediaID, time: captureTime)
                 SharedAssetCache.shared.updateCachedThumbnail(image, for: mediaID)
             }

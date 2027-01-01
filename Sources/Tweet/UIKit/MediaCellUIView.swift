@@ -205,7 +205,21 @@ enum FeedVideoResumeStore {
         PersistentVideoStateManager.shared.clearState(videoMid: mid, context: .mediaCell)
     }
 
-    private static func isNearEnd(time: CMTime, duration: CMTime, tolerance: Double) -> Bool {
+    /// Whether the feed would resume a video at `time` rather than restart it. A frame
+    /// from there is the right cover even if it is black; an opening or final black
+    /// frame is not, because the video comes back from the beginning.
+    nonisolated static func isResumePoint(_ time: CMTime, duration: CMTime) -> Bool {
+        time.isValid
+            && time.seconds.isFinite
+            && time.seconds > 0.25
+            && !isNearEnd(
+                time: time,
+                duration: duration,
+                tolerance: PersistentVideoStateManager.restartFromBeginningThreshold
+            )
+    }
+
+    private nonisolated static func isNearEnd(time: CMTime, duration: CMTime, tolerance: Double) -> Bool {
         guard duration.isValid,
               !duration.isIndefinite,
               duration.seconds.isFinite,
@@ -496,13 +510,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     private var playbackStartupRecoveryRequestDate: Date?
     private var playbackStartupRecoveryDelay: UInt64?
     private var playbackProgressWatchdogTask: Task<Void, Never>?
-    /// The last imageView.image instance that passed (or was exempted from) the
-    /// mostly-black/white cover check. `discardInvalidVideoCoverIfNeeded()` runs on
-    /// every `transitionTo()` call, including ones triggered by a mid-load rebuild;
-    /// without this, a cover already accepted once (e.g. via `preValidated: true`)
-    /// could be discarded on a later transition purely because the luminance check
-    /// re-runs, flashing a grey screen even though nothing about the cover changed.
-    private weak var validatedCoverImage: UIImage?
     /// True after app backgrounding captured a visible feed frame. While active,
     /// keep that frame over the player so foreground proxy/player recovery never
     /// exposes a black AVPlayerLayer.
@@ -558,6 +565,9 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     /// while it is still displaying frame zero from before the asynchronous seek.
     private weak var feedResumeCoverPlayer: AVPlayer?
     private var feedResumeCoverTargetSeconds: Double?
+    /// Identifies the resume seek in flight, nil once it has completed. Until then the
+    /// player's clock already reads the target while the old frame is still on screen.
+    private var feedResumeSeekID: UUID?
     private weak var liveHandoffPlayer: AVPlayer?
     private var liveHandoffMid: String?
     private var liveHandoffSeekSuppressionUntil: Date = .distantPast
@@ -776,7 +786,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     /// imageView is NEVER shown with nil image — either it has content or it's hidden.
     private func transitionTo(_ state: VideoCellState) {
         let oldState = videoCellState
-        discardInvalidVideoCoverIfNeeded()
         videoCellState = state
         let holdBackgroundCover = isHoldingBackgroundVideoCover
             && backgroundVideoCoverMid == attachment?.mid
@@ -936,7 +945,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     }
 
     private func showImageView() {
-        discardInvalidVideoCoverIfNeeded()
         guard imageView.image != nil else {
             hideImageViewImmediately()
             return
@@ -944,23 +952,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         imageView.layer.removeAllAnimations()
         imageView.alpha = 1
         imageView.isHidden = false
-    }
-
-    private func isInvalidVideoCover(_ image: UIImage) -> Bool {
-        VideoFrameExtractor.isMostlyBlack(image) || VideoFrameExtractor.isMostlyWhite(image)
-    }
-
-    private func discardInvalidVideoCoverIfNeeded() {
-        guard let image = imageView.image else { return }
-        // Already validated (or explicitly trusted) this exact image — don't
-        // re-run the luminance check every time the cell transitions state.
-        guard image !== validatedCoverImage else { return }
-        guard isInvalidVideoCover(image) else {
-            validatedCoverImage = image
-            return
-        }
-        imageView.image = nil
-        hideImageViewImmediately()
     }
 
     private func hideImageViewImmediately() {
@@ -995,8 +986,29 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         }
     }
 
+    /// Seek to a restored position behind the cover, which stays up until the seek lands.
+    private func seekBehindFeedResumeCover(
+        _ player: AVPlayer,
+        to target: CMTime,
+        completion: @escaping @MainActor (Bool) -> Void = { _ in }
+    ) {
+        beginFeedResumeCoverHold(for: player, target: target)
+        let seekID = UUID()
+        feedResumeSeekID = seekID
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            DispatchQueue.main.async {
+                // A newer resume seek interrupts this one and owns the ID by now.
+                if let self, self.feedResumeSeekID == seekID {
+                    self.feedResumeSeekID = nil
+                }
+                completion(finished)
+            }
+        }
+    }
+
     private func releaseFeedResumeCoverIfReached(_ player: AVPlayer, visibleSeconds: Double) {
         guard feedResumeCoverPlayer === player,
+              feedResumeSeekID == nil,
               let targetSeconds = feedResumeCoverTargetSeconds,
               visibleSeconds.isFinite,
               visibleSeconds >= targetSeconds - 0.35 else { return }
@@ -1405,7 +1417,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             applyCachedVideoThumbnail(transitionPoster)
         }
         if let thumbnail = SharedAssetCache.shared.cachedThumbnail(for: attachment.mid) {
-            applyCachedVideoThumbnail(thumbnail, preValidated: true)
+            applyCachedVideoThumbnail(thumbnail)
         }
         requestCachedVideoCoverIfNeeded(for: attachment.mid)
         requestFallbackVideoThumbnailIfNeeded(for: attachment.mid)
@@ -1506,7 +1518,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                       let thumbnail = SharedAssetCache.shared.cachedThumbnail(for: mediaID) else {
                     return
                 }
-                self.applyCachedVideoThumbnail(thumbnail, preValidated: true)
+                self.applyCachedVideoThumbnail(thumbnail)
             }
         }
     }
@@ -1560,9 +1572,8 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         }
     }
 
-    private func applyCachedVideoThumbnail(_ image: UIImage, preValidated: Bool = false) {
+    private func applyCachedVideoThumbnail(_ image: UIImage) {
         guard canShowCachedCoverForCurrentVideo else { return }
-        if !preValidated { guard !isInvalidVideoCover(image) else { return } }
         if coordinatorWantsToPlay,
            player != nil,
            (videoCellState == .playerLoading || videoCellState == .playerReady || videoCellState == .playing),
@@ -1570,7 +1581,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             return
         }
         imageView.image = image
-        validatedCoverImage = image
         switch videoCellState {
         case .noContent:
             transitionTo(.thumbnail)
@@ -2489,6 +2499,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         let previousPlayer = player
         feedResumeCoverPlayer = nil
         feedResumeCoverTargetSeconds = nil
+        feedResumeSeekID = nil
         if newPlayer.rate > 0 { newPlayer.pause() }
         applyFeedMuteState(to: newPlayer)
         if isVisible {
@@ -2658,8 +2669,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
             if !shouldSuppressPositionRestore(for: newPlayer, mid: mid) {
                 let seekTarget = savedFeedResumeTime(for: mid, player: newPlayer)
                     ?? CMTime(seconds: 0.01, preferredTimescale: 600)
-                beginFeedResumeCoverHold(for: newPlayer, target: seekTarget)
-                newPlayer.seek(to: seekTarget, toleranceBefore: .zero, toleranceAfter: .zero)
+                seekBehindFeedResumeCover(newPlayer, to: seekTarget)
             }
         }
     }
@@ -4082,11 +4092,6 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         // Skipped during active playback captures (skipImageView=true) because imageView
         // may hold a stale first-frame thumbnail, not the current video frame.
         if !skipImageView, let existingImage = imageView.image {
-            guard !isInvalidVideoCover(existingImage) else {
-                imageView.image = nil
-                hideImageViewImmediately()
-                return preserveFrameToCache(useVideoOutput: useVideoOutput, async: async, skipImageView: true)
-            }
             SharedAssetCache.shared.updateCachedThumbnail(existingImage, for: mid)
             return true
         }
@@ -4105,6 +4110,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                 let playerTimeNow = player.currentTime()
                 let hostTimeNow = CACurrentMediaTime()
                 let hostItemTimeNow = output.itemTime(forHostTime: hostTimeNow)
+                let duration = player.currentItem?.duration ?? .indefinite
 
                 if async {
                     // Async path: offload pixel buffer processing to background (for periodic playback captures)
@@ -4130,8 +4136,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                         let height = CVPixelBufferGetHeight(pixelBuffer)
                         guard width > 0, height > 0, width < 10000, height < 10000 else { return }
                         guard let image = VideoFrameExtractor.makeDownscaledUIImage(from: pixelBuffer, maxDimension: 720) else { return }
-                        if VideoFrameExtractor.isMostlyBlack(image) || VideoFrameExtractor.isMostlyWhite(image) { return }
+                        // Judge by the frame's own time: during a seek the player's clock is ahead of it.
                         let frameTime = displayTime.isValid ? displayTime : base
+                        guard FeedVideoResumeStore.isResumePoint(frameTime, duration: duration)
+                                || !VideoFrameExtractor.isMostlyBlank(image) else { return }
                         await MainActor.run {
                             VideoPlaybackSessionStore.shared.noteDecodedFrame(mediaID: mid, time: frameTime)
                             SharedAssetCache.shared.updateCachedThumbnail(image, for: mid)
@@ -4158,11 +4166,12 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
                     if let pixelBuffer {
                         let width = CVPixelBufferGetWidth(pixelBuffer)
                         let height = CVPixelBufferGetHeight(pixelBuffer)
+                        let frameTime = displayTime.isValid ? displayTime : playerTimeNow
                         if width > 0, height > 0, width < 10000, height < 10000,
                            let image = VideoFrameExtractor.makeDownscaledUIImage(from: pixelBuffer, maxDimension: 720),
-                           !isInvalidVideoCover(image) {
+                           FeedVideoResumeStore.isResumePoint(frameTime, duration: duration)
+                            || !VideoFrameExtractor.isMostlyBlank(image) {
                             imageView.image = image
-                            let frameTime = displayTime.isValid ? displayTime : playerTimeNow
                             VideoPlaybackSessionStore.shared.noteDecodedFrame(mediaID: mid, time: frameTime)
                             SharedAssetCache.shared.updateCachedThumbnail(image, for: mid)
                             return true
@@ -4206,7 +4215,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         guard isVideoAttachment else { return false }
         let currentMid = attachment?.mid
         guard player != nil, player?.currentItem != nil else {
-            if let currentMid, let existingImage = imageView.image, !isInvalidVideoCover(existingImage) {
+            if let currentMid, let existingImage = imageView.image {
                 SharedAssetCache.shared.updateCachedThumbnail(existingImage, for: currentMid)
                 SharedAssetCache.shared.protectBackgroundPoster(for: currentMid)
             }
@@ -4743,21 +4752,18 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         }
 
         pendingRecoverySeekTime = nil
-        beginFeedResumeCoverHold(for: player, target: resumeTime)
-        updateLoadingSpinnerForPlayback(player)
         let generation = playbackCommandGeneration
-        player.seek(to: resumeTime, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self, weak player] finished in
-            DispatchQueue.main.async {
-                guard finished, let self,
-                      let player,
-                      self.player === player,
-                      self.playbackCommandGeneration == generation,
-                      self.attachment?.mid == mid,
-                      self.coordinatorWantsToPlay else { return }
-                self.logVerbose("🔄 feed resume seek (\(reason)) restored \(String(format: "%.1f", resumeTime.seconds))s")
-                completion(player)
-            }
+        seekBehindFeedResumeCover(player, to: resumeTime) { [weak self, weak player] finished in
+            guard finished, let self,
+                  let player,
+                  self.player === player,
+                  self.playbackCommandGeneration == generation,
+                  self.attachment?.mid == mid,
+                  self.coordinatorWantsToPlay else { return }
+            self.logVerbose("🔄 feed resume seek (\(reason)) restored \(String(format: "%.1f", resumeTime.seconds))s")
+            completion(player)
         }
+        updateLoadingSpinnerForPlayback(player)
         return true
     }
 
@@ -6079,7 +6085,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
     }
 
     private func preserveExistingPosterForBackground(mid: String) -> Bool {
-        if let existingImage = imageView.image, !isInvalidVideoCover(existingImage) {
+        if let existingImage = imageView.image {
             SharedAssetCache.shared.updateCachedThumbnail(existingImage, for: mid)
             SharedAssetCache.shared.protectBackgroundPoster(for: mid)
             imageView.isHidden = false
@@ -6338,6 +6344,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         hasRenderedFrameForCurrentPlayer = false
         feedResumeCoverPlayer = nil
         feedResumeCoverTargetSeconds = nil
+        feedResumeSeekID = nil
         player = nil
         Self.unregisterIndependentFeedPlayer(owner: self)
 
@@ -6488,6 +6495,7 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         pendingManualReplayMid = nil
         feedResumeCoverPlayer = nil
         feedResumeCoverTargetSeconds = nil
+        feedResumeSeekID = nil
         lastLoggedTimeControlStatus = nil
         lastLoggedTimeControlBucket = -1
         lastLoggedTimeControlDate = .distantPast

@@ -531,9 +531,14 @@ enum VideoFrameExtractor {
         return luminance > luminanceThreshold
     }
 
+    /// No picture to show as a cover, unless playback really stopped on this frame.
+    static func isMostlyBlank(_ image: UIImage) -> Bool {
+        isMostlyBlack(image) || isMostlyWhite(image)
+    }
+
     // Luminance is a pure function of the image, but computing it forces a full decode +
     // resample of a 720p frame (~130ms on the main thread, caught by the stall sampler).
-    // Every cover image was paying that twice, because isInvalidVideoCover asks for both
+    // Every cover image was paying that twice, because isMostlyBlank asks for both
     // isMostlyBlack and isMostlyWhite. Memoize per image instance — weak keys so cached
     // frames are still free to deallocate.
     // nonisolated(unsafe): the map table is never touched without holding the lock below.

@@ -2622,6 +2622,7 @@ class SharedAssetCache: ObservableObject {
 
     /// Update cached thumbnail from a runtime-captured frame (pause/stop/scroll-out).
     /// Keeps the poster in sync with the last meaningful frame so re-entry resumes visually.
+    /// Callers reject blank frames themselves: only they know whether the video resumes there.
     func updateCachedThumbnail(_ image: UIImage, for mediaID: String) {
         storeCachedThumbnail(image, for: mediaID, source: "runtime")
     }
@@ -2649,15 +2650,15 @@ class SharedAssetCache: ObservableObject {
             let image = VideoFrameExtractor.coverImage(fromGenerated: cgImage)
             Task { @MainActor in
                 guard self.cachedThumbnail(for: mediaID) == nil else { return }
-                self.storeCachedThumbnail(image, for: mediaID, source: "cached-asset")
+                guard self.storeCachedThumbnail(image, for: mediaID, source: "cached-asset") else { return }
                 completion(image)
             }
         }
     }
 
-    private func storeCachedThumbnail(_ image: UIImage, for mediaID: String, source: String) {
-        guard !VideoFrameExtractor.isMostlyBlack(image),
-              !VideoFrameExtractor.isMostlyWhite(image) else { return }
+    @discardableResult
+    private func storeCachedThumbnail(_ image: UIImage, for mediaID: String, source: String) -> Bool {
+        guard source == "runtime" || !VideoFrameExtractor.isMostlyBlank(image) else { return false }
         VideoLastFrameCache.shared.set(image, for: mediaID)
         validatedThumbnailMids.insert(mediaID)
         if source == "preload" || source == "preload-decoded" {
@@ -2681,6 +2682,7 @@ class SharedAssetCache: ObservableObject {
         } else if source == "preload-decoded" {
             print("🖼️ [PLAYER PRELOAD] Generated decoded thumbnail for \(mediaID)")
         }
+        return true
     }
 
     /// Update off-screen preload protection — called when scroll direction changes.
