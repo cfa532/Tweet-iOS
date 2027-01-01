@@ -4226,9 +4226,10 @@ class MediaCellUIView: UIView, MediaCellDelegate, UIGestureRecognizerDelegate {
         let didPreserveCover = preserveFrameToCache(async: captureAsync, skipImageView: true)
             || preserveFrameToCache(useVideoOutput: false, async: captureAsync, skipImageView: true)
 
-        if !didPreserveCover {
-            restoreCachedPosterForFailureIfNeeded()
-        }
+        // An async capture reports success once queued and never fills imageView, so the
+        // cached frame has to be the cover. Without it a feed covered by a pushed screen
+        // came back with its video gray until the next visibility pass.
+        restoreCachedPosterForFailureIfNeeded()
 
         guard imageView.image != nil else { return false }
 
